@@ -3,7 +3,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pytest
 
-from rustparity import Case, Generator, assert_parity, cases_from_signature, check
+from rustparity import Case, Generator, Tolerance, assert_parity, assert_same, cases_from_signature, check, shrink_case
 from rustparity.cli import main
 
 
@@ -116,5 +116,62 @@ def test_mismatches_deduplicated():
         return 0
     def b(x: int) -> int:
         return 1
-    r = check(a, b, inputs=[1, 1, 1, 2], bench=False)
+    r = check(a, b, inputs=[1, 1, 1, 2], bench=False, shrink=False)
     assert r.n_mismatches == 4 and len(r.mismatches) == 2
+    r = check(a, b, inputs=[1, 1, 1, 2], bench=False)  # both shrink to (0), shown once
+    assert r.n_mismatches == 4 and len(r.mismatches) == 1 and r.mismatches[0].case.args == (0,)
+
+
+def test_shrinks_to_minimal_input():
+    def ref(xs: List[int]) -> int:
+        return sum(xs)
+    def impl(xs: List[int]) -> int:  # wrong whenever a negative number is present
+        return sum(abs(x) for x in xs)
+    r = check(ref, impl, n=200, bench=False)
+    m = r.mismatches[0]
+    assert m.original is not None
+    assert m.case.args == ([-1],)
+    assert "shrunk from" in str(r)
+
+
+def test_shrink_disabled():
+    def ref(xs: List[int]) -> int:
+        return len(xs)
+    def impl(xs: List[int]) -> int:
+        return min(len(xs), 3)
+    r = check(ref, impl, inputs=[([1, 2, 3, 4, 5, 6],)], shrink=False, bench=False)
+    assert r.mismatches[0].original is None
+    r2 = check(ref, impl, inputs=[([1, 2, 3, 4, 5, 6],)], bench=False)
+    assert r2.mismatches[0].case.args == ([0, 0, 0, 0],)
+
+
+def test_shrink_case_respects_predicate():
+    c = shrink_case(Case(([5, 9, 2],)), lambda c: 9 in c.args[0])
+    assert c.args == ([9],)
+
+
+def test_assert_same():
+    assert_same(ref_sum, impl_sum, [1.0, 2.0])
+    assert_same(ref_sum, impl_sum, [0.1] * 10, tolerance=Tolerance(rtol=1e-9))
+    with pytest.raises(AssertionError, match="value"):
+        assert_same(ref_sum, lambda xs: 0.0, [1.0])
+
+
+def test_with_hypothesis():
+    hyp = pytest.importorskip("hypothesis")
+    st = pytest.importorskip("hypothesis.strategies")
+
+    @hyp.settings(max_examples=100, database=None)
+    @hyp.given(st.lists(st.floats(-1e6, 1e6)))
+    def prop(xs):
+        assert_same(ref_sum, impl_sum, xs, tolerance=Tolerance(rtol=1e-6, atol=1e-6))
+
+    prop()
+
+    @hyp.settings(max_examples=100, database=None)
+    @hyp.given(st.lists(st.integers()))
+    def bad(xs):
+        assert_same(lambda v: sum(v), lambda v: sum(abs(x) for x in v), xs)
+
+    with pytest.raises(AssertionError):
+        bad()

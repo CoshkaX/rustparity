@@ -9,6 +9,7 @@ from typing import Any, Callable, Iterable
 
 from .compare import Difference, Tolerance, compare
 from .generate import Case, GenConfig, cases_from_signature
+from .shrink import shrink_case
 
 
 @dataclass
@@ -16,9 +17,17 @@ class Mismatch:
     case: Case
     kind: str  # "value" | "exception" | "raised_only_in_ref" | "raised_only_in_impl"
     detail: str
+    original: Case | None = None  # set when the input was shrunk
 
     def __str__(self) -> str:
-        return f"input {self.case!r}\n  {self.kind}: {self.detail}"
+        head = f"input {self.case!r}"
+        if self.original is not None:
+            head += f"  (shrunk from {_trim(repr(self.original))})"
+        return f"{head}\n  {self.kind}: {self.detail}"
+
+
+def _trim(s: str, limit: int = 80) -> str:
+    return s if len(s) <= limit else s[: limit - 3] + "..."
 
 
 @dataclass
@@ -58,6 +67,32 @@ class Report:
     def assert_ok(self) -> None:
         if not self.ok:
             raise AssertionError(str(self))
+
+
+class _NoMismatch:
+    kind = None
+
+
+_NONE = _NoMismatch()
+
+
+def _judge(ref: Callable, impl: Callable, case: Case, tol: Tolerance, exceptions: str) -> tuple[Mismatch | None, bool]:
+    """Run both implementations on one case. Returns (mismatch or None, both returned normally)."""
+    r_ok, r_val = _call(ref, case)
+    i_ok, i_val = _call(impl, case)
+    if r_ok and i_ok:
+        diff: Difference | None = compare(r_val, i_val, tol)
+        return (Mismatch(case, "value", str(diff)) if diff else None), True
+    if not r_ok and not i_ok:
+        rt, it = type(r_val).__name__, type(i_val).__name__
+        if exceptions == "type" and rt != it:
+            return Mismatch(case, "exception", f"ref raised {rt}, impl raised {it}"), False
+        if exceptions == "message" and (rt, str(r_val)) != (it, str(i_val)):
+            return Mismatch(case, "exception", f"ref: {rt}({r_val}) / impl: {it}({i_val})"), False
+        return None, False
+    if r_ok:
+        return Mismatch(case, "raised_only_in_impl", f"{type(i_val).__name__}: {i_val}"), False
+    return Mismatch(case, "raised_only_in_ref", f"{type(r_val).__name__}: {r_val}"), False
 
 
 def _to_case(item: Any) -> Case:
@@ -102,6 +137,7 @@ def check(
     bench: bool = True,
     bench_repeat: int = 5,
     max_reported: int = 5,
+    shrink: bool = True,
 ) -> Report:
     """Compare ``impl`` against the reference ``ref``.
 
@@ -110,6 +146,7 @@ def check(
         are generated from ``ref``'s type hints (seeded by ``seed``).
     exceptions: "type" (same exception class name), "any" (both raise), or
         "message" (same class name and message).
+    shrink: reduce each reported failing input to a smaller one that fails the same way.
     """
     if exceptions not in ("type", "any", "message"):
         raise ValueError("exceptions must be 'type', 'any' or 'message'")
@@ -120,36 +157,33 @@ def check(
     report = Report(_name(ref), _name(impl))
     ok_cases: list[Case] = []
     seen: set[tuple[str, str]] = set()
+    shrink_budget = 3 * max_reported
 
     for case in cases:
         report.n_cases += 1
-        r_ok, r_val = _call(ref, case)
-        i_ok, i_val = _call(impl, case)
-        mismatch: Mismatch | None = None
-
-        if r_ok and i_ok:
-            diff: Difference | None = compare(r_val, i_val, tol)
-            if diff:
-                mismatch = Mismatch(case, "value", str(diff))
-            else:
+        mismatch, both_ok = _judge(ref, impl, case, tol, exceptions)
+        if mismatch is None:
+            if both_ok:
                 ok_cases.append(case)
-        elif not r_ok and not i_ok:
-            rt, it = type(r_val).__name__, type(i_val).__name__
-            if exceptions == "type" and rt != it:
-                mismatch = Mismatch(case, "exception", f"ref raised {rt}, impl raised {it}")
-            elif exceptions == "message" and (rt, str(r_val)) != (it, str(i_val)):
-                mismatch = Mismatch(case, "exception", f"ref: {rt}({r_val}) / impl: {it}({i_val})")
-        elif r_ok:
-            mismatch = Mismatch(case, "raised_only_in_impl", f"{type(i_val).__name__}: {i_val}")
-        else:
-            mismatch = Mismatch(case, "raised_only_in_ref", f"{type(r_val).__name__}: {r_val}")
-
-        if mismatch:
-            report.n_mismatches += 1
-            key = (repr(case), mismatch.kind)
-            if key not in seen and len(report.mismatches) < max_reported:
+            continue
+        report.n_mismatches += 1
+        if len(report.mismatches) >= max_reported or (repr(case), mismatch.kind) in seen:
+            continue
+        seen.add((repr(case), mismatch.kind))
+        if shrink and shrink_budget > 0:
+            shrink_budget -= 1
+            kind = mismatch.kind
+            small = shrink_case(case, lambda c: (_judge(ref, impl, c, tol, exceptions)[0] or _NONE).kind == kind)
+            if repr(small) != repr(case):
+                key = (repr(small), kind)
+                if key in seen:
+                    continue
                 seen.add(key)
-                report.mismatches.append(mismatch)
+                shrunk = _judge(ref, impl, small, tol, exceptions)[0]
+                if shrunk is not None:
+                    shrunk.original = case
+                    mismatch = shrunk
+        report.mismatches.append(mismatch)
 
     if bench and ok_cases:
         report.ref_seconds = _time(ref, ok_cases, bench_repeat)
@@ -176,3 +210,18 @@ def assert_parity(ref: Callable, impl: Callable, inputs: Iterable[Any] | None = 
     report = check(ref, impl, inputs, **kwargs)
     report.assert_ok()
     return report
+
+
+def assert_same(ref: Callable, impl: Callable, *args: Any, tolerance: Tolerance | None = None,
+                exceptions: str = "type", **kwargs: Any) -> None:
+    """Check one call. Designed for Hypothesis, which then generates and shrinks inputs::
+
+        @given(st.lists(st.floats(allow_nan=False)))
+        def test_mean(xs):
+            assert_same(mean_py, rust_ext.mean, xs, tolerance=Tolerance(rtol=1e-9))
+    """
+    if exceptions not in ("type", "any", "message"):
+        raise ValueError("exceptions must be 'type', 'any' or 'message'")
+    mismatch, _ = _judge(ref, impl, Case(args, kwargs), tolerance or Tolerance(), exceptions)
+    if mismatch is not None:
+        raise AssertionError(str(mismatch))

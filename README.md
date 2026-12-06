@@ -81,6 +81,35 @@ rustparity.check(ref, impl, inputs=[([1.0, 2.0],), Case(([3.0],), {"ddof": 1})])
 
 Inputs are deep-copied before each call, so an implementation that mutates its arguments can't affect the other one.
 
+## Shrinking
+
+A failing input found among random cases is often long and noisy. rustparity automatically shrinks each reported failure to a smaller input that fails *the same way*: it drops list elements, moves numbers toward zero, and removes dict keys.
+
+```
+[FAIL] my_ext.total vs reference.total: 56/200 cases match
+  - input ([-1])  (shrunk from ([2147483647, 1416707424, -1549307622, 0, 1727289611, 987119867, 790204970, -...)
+      value: at $: integer mismatch
+      expected: -1
+      actual:   1
+```
+
+Pass `shrink=False` to turn this off.
+
+## Using with Hypothesis
+
+Already use [Hypothesis](https://hypothesis.readthedocs.io)? Keep your strategies and let rustparity do the comparison. `assert_same` checks a single call with the same tolerance and exception rules as `check`, and Hypothesis handles generation and shrinking:
+
+```python
+from hypothesis import given, strategies as st
+from rustparity import Tolerance, assert_same
+
+@given(st.lists(st.floats(allow_nan=False, allow_infinity=False)))
+def test_mean_parity(xs):
+    assert_same(mean_py, my_rust_ext.mean, xs, tolerance=Tolerance(rtol=1e-9))
+```
+
+Use `check` when you also want the speedup numbers or don't want to write strategies. Use `assert_same` inside your existing Hypothesis tests.
+
 ## pytest
 
 ```python
@@ -116,8 +145,6 @@ python parity_check.py
 
 ## Roadmap
 
-- Shrinking: reduce a failing input to the smallest one that still fails
-- Hypothesis strategy interop
 - Pure-Rust side: compare a Rust crate against Python via a JSON fixture file, without PyO3
 - HTML / Markdown reports for PR comments
 
