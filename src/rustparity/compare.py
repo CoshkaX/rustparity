@@ -1,0 +1,167 @@
+"""Tolerant, recursive comparison of results from two implementations.
+
+Handles Python scalars, containers, numpy arrays/scalars, and (without
+importing them) torch / jax tensors and pandas / polars frames and series.
+"""
+
+from __future__ import annotations
+
+import math
+import numbers
+from dataclasses import dataclass
+from typing import Any
+
+try:  # numpy is optional at import time
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None  # type: ignore[assignment]
+
+
+@dataclass(frozen=True)
+class Tolerance:
+    rtol: float = 1e-7
+    atol: float = 0.0
+    equal_nan: bool = True
+    strict_types: bool = False  # list vs tuple, int vs float, dtype must match
+
+
+@dataclass(frozen=True)
+class Difference:
+    path: str
+    reason: str
+    expected: Any
+    actual: Any
+
+    def __str__(self) -> str:
+        return f"at {self.path}: {self.reason}\n  expected: {_short(self.expected)}\n  actual:   {_short(self.actual)}"
+
+
+def _short(x: Any, limit: int = 200) -> str:
+    s = repr(x)
+    return s if len(s) <= limit else s[: limit - 3] + "..."
+
+
+def _kind(x: Any) -> tuple[str, str]:
+    t = type(x)
+    return (t.__module__.split(".")[0], t.__name__)
+
+
+def normalize(x: Any) -> Any:
+    """Convert framework objects to numpy / plain Python, without importing frameworks."""
+    mod, name = _kind(x)
+    if mod == "torch" and name in ("Tensor", "Parameter"):
+        return x.detach().cpu().numpy()
+    if mod in ("jax", "jaxlib") or name == "ArrayImpl":
+        return np.asarray(x)
+    if mod in ("pandas", "polars") and name == "DataFrame":
+        return {"__frame__": True, "columns": [str(c) for c in x.columns],
+                "data": {str(c): np.asarray(x[c].to_numpy()) for c in x.columns}}
+    if mod in ("pandas", "polars") and name == "Series":
+        return np.asarray(x.to_numpy())
+    if np is not None and isinstance(x, np.generic):
+        return x.item()
+    return x
+
+
+def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str = "$") -> Difference | None:
+    """Return the first Difference, or None if the values match within tolerance."""
+    e, a = normalize(expected), normalize(actual)
+
+    if np is not None and (isinstance(e, np.ndarray) or isinstance(a, np.ndarray)):
+        return _compare_arrays(e, a, tol, path)
+
+    if isinstance(e, bool) or isinstance(a, bool):
+        if type(e) is not type(a) or e != a:
+            return Difference(path, "bool mismatch", e, a)
+        return None
+
+    if isinstance(e, numbers.Number) and isinstance(a, numbers.Number):
+        return _compare_numbers(e, a, tol, path)
+
+    if isinstance(e, dict) and isinstance(a, dict):
+        if e.get("__frame__") or a.get("__frame__"):
+            if e.get("columns") != a.get("columns"):
+                return Difference(path, "frame columns differ", e.get("columns"), a.get("columns"))
+            for c in e["columns"]:
+                d = _compare_arrays(e["data"][c], a["data"][c], tol, f"{path}[{c!r}]")
+                if d:
+                    return d
+            return None
+        if set(e) != set(a):
+            return Difference(path, "dict keys differ", sorted(map(repr, e)), sorted(map(repr, a)))
+        for k in e:
+            d = compare(e[k], a[k], tol, f"{path}[{k!r}]")
+            if d:
+                return d
+        return None
+
+    if isinstance(e, (list, tuple)) and isinstance(a, (list, tuple)):
+        if tol.strict_types and type(e) is not type(a):
+            return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
+        if len(e) != len(a):
+            return Difference(path, f"length {len(e)} vs {len(a)}", e, a)
+        for i, (x, y) in enumerate(zip(e, a)):
+            d = compare(x, y, tol, f"{path}[{i}]")
+            if d:
+                return d
+        return None
+
+    if isinstance(e, (set, frozenset)) and isinstance(a, (set, frozenset)):
+        return None if e == a else Difference(path, "set mismatch", e, a)
+
+    try:
+        equal = bool(e == a)
+    except Exception as exc:  # noqa: BLE001
+        return Difference(path, f"not comparable ({exc})", e, a)
+    if not equal:
+        return Difference(path, f"{type(e).__name__} vs {type(a).__name__} not equal", e, a)
+    return None
+
+
+def _compare_numbers(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
+    if tol.strict_types and type(e) is not type(a):
+        return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
+    if isinstance(e, numbers.Integral) and isinstance(a, numbers.Integral):
+        return None if e == a else Difference(path, "integer mismatch", e, a)
+    if isinstance(e, complex) or isinstance(a, complex):
+        ok = abs(e - a) <= tol.atol + tol.rtol * abs(e)
+        return None if ok else Difference(path, "complex mismatch", e, a)
+    fe, fa = float(e), float(a)
+    if math.isnan(fe) or math.isnan(fa):
+        if math.isnan(fe) and math.isnan(fa) and tol.equal_nan:
+            return None
+        return Difference(path, "NaN mismatch", e, a)
+    if math.isinf(fe) or math.isinf(fa):
+        return None if fe == fa else Difference(path, "infinity mismatch", e, a)
+    # numpy-style asymmetric check: |a - e| <= atol + rtol * |e|
+    if abs(fa - fe) <= tol.atol + tol.rtol * abs(fe):
+        return None
+    return Difference(path, f"float mismatch (abs diff {abs(fa - fe):.3g})", e, a)
+
+
+def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
+    if not (isinstance(e, np.ndarray) and isinstance(a, np.ndarray)):
+        if tol.strict_types:
+            return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
+        try:
+            e, a = np.asarray(e), np.asarray(a)
+        except Exception as exc:  # noqa: BLE001
+            return Difference(path, f"cannot convert to array ({exc})", e, a)
+    if e.shape != a.shape:
+        return Difference(path, f"shape {e.shape} vs {a.shape}", e.shape, a.shape)
+    if tol.strict_types and e.dtype != a.dtype:
+        return Difference(path, f"dtype {e.dtype} vs {a.dtype}", e.dtype, a.dtype)
+
+    numeric = e.dtype.kind in "biufc" and a.dtype.kind in "biufc"
+    if numeric and (e.dtype.kind in "fc" or a.dtype.kind in "fc"):
+        close = np.isclose(a, e, rtol=tol.rtol, atol=tol.atol, equal_nan=tol.equal_nan)
+    else:
+        close = np.asarray(e == a)
+        if close.shape != e.shape:  # elementwise comparison failed
+            close = np.full(e.shape, bool(np.array_equal(e, a)))
+    if close.all():
+        return None
+    bad = np.argwhere(~close)
+    idx = tuple(int(i) for i in bad[0])
+    where = f"{path}[{', '.join(map(str, idx))}]" if idx else path
+    return Difference(where, f"{len(bad)} of {e.size} elements differ", e[idx] if idx else e, a[idx] if idx else a)

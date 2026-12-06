@@ -1,0 +1,12 @@
+[package]
+name = "rp_example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "rp_example"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.28", features = ["extension-module", "abi3-py39"] }
