@@ -1,0 +1,126 @@
+# rustparity
+
+**Prove your Rust (PyO3) port behaves like the Python original, and measure the speedup, in one call.**
+
+You rewrote a hot Python function in Rust with PyO3 / maturin. Before you ship it, you need to know two things:
+
+1. Does it return the same results for every input, including the empty list, `-0.0`, `NaN`, `inf`, and non-ASCII strings?
+2. How much faster is it, really?
+
+Most teams answer this with one-off scripts. `rustparity` packages that workflow: it generates inputs from your type hints, runs both implementations side by side, compares results with ML-aware tolerances, and reports the first divergence plus a timing table.
+
+```python
+import rustparity
+import reference      # pure-Python originals
+import rp_example     # your PyO3 module
+
+print(rustparity.check(reference.softmax, rp_example.softmax, n=1000, rtol=1e-9))
+print(rustparity.check(reference.mean, rp_example.mean, n=1000, rtol=1e-9))
+```
+
+Real output from [`examples/rust_example`](examples/rust_example):
+
+```
+[PASS] rp_example.softmax vs reference.softmax: 1000/1000 cases match
+  time over 1000 cases: ref 1.912 ms, impl 0.726 ms -> 2.63x
+
+[FAIL] rp_example.mean vs reference.mean: 797/1000 cases match
+  time over 797 cases: ref 0.172 ms, impl 0.444 ms -> 0.39x
+  - input ([])
+      raised_only_in_ref: ZeroDivisionError: division by zero
+  (203 failing cases in total, 1 distinct shown)
+```
+
+This output shows two things that are easy to miss:
+
+- **A behavior change.** The Rust `mean` returns `NaN` for an empty list, while Python raises.
+- **A slowdown.** The Rust `mean` is *slower* than Python's built-in `sum`, because converting `list[float]` to `Vec<f64>` costs more than the arithmetic saves. The port is only worth it for heavier functions like `softmax`.
+
+## Install
+
+```bash
+pip install rustparity
+```
+
+The only runtime dependency is `numpy`.
+
+## What it compares
+
+| Type | How |
+|---|---|
+| `int` | exact |
+| `float`, `complex` | `\|a - e\| <= atol + rtol·\|e\|`, NaN==NaN (configurable), signed infinities |
+| `bool` | exact, never equal to `int` |
+| `list` / `tuple` / `dict` / `set` | recursive; `list` and `tuple` count as the same unless `strict_types=True` |
+| `numpy.ndarray`, numpy scalars | shape, then `isclose` elementwise; reports the first bad index |
+| `torch.Tensor`, JAX arrays | converted to numpy (torch/jax are never imported by rustparity) |
+| `pandas` / `polars` `DataFrame` and `Series` | column names, then column-by-column |
+| exceptions | same class name (`"type"`), both raise (`"any"`), or class + message (`"message"`) |
+
+Differences come with a path such as `$['scores'][3]` or `$[1, 2]`, so you can see where the results diverged.
+
+## Input generation
+
+When you don't pass `inputs=`, `rustparity` reads the reference function's type hints and generates `n` deterministic cases (set the seed with `seed=`). Edge cases are mixed in on purpose: `0`, `±1`, the integer range limits, empty containers, `inf`, `-inf`, `nan`, `-0.0`, and subnormal floats. Strings include Turkish characters, emoji, tabs, and newlines.
+
+Supported hints: `int`, `float`, `bool`, `str`, `bytes`, `None`, `Optional`/`Union`, `Literal`, `list[T]`, `tuple[...]`, `dict[K, V]`, `np.ndarray`, `npt.NDArray[np.int32]` (and other dtypes).
+
+You can tune generation, for example to match a Rust `i32` argument:
+
+```python
+from rustparity import GenConfig
+rustparity.check(ref, impl, gen_config=GenConfig(int_range=(-2**31, 2**31 - 1), special_floats=False))
+```
+
+To supply your own cases, pass `inputs=`. Each item can be a tuple (positional args), a `Case(args, kwargs)`, or a single value:
+
+```python
+from rustparity import Case
+rustparity.check(ref, impl, inputs=[([1.0, 2.0],), Case(([3.0],), {"ddof": 1})])
+```
+
+Inputs are deep-copied before each call, so an implementation that mutates its arguments can't affect the other one.
+
+## pytest
+
+```python
+from rustparity import assert_parity
+
+def test_mean_parity():
+    assert_parity(mean_py, my_rust_ext.mean, n=500, rtol=1e-9)
+```
+
+`assert_parity` skips benchmarking by default and raises `AssertionError` with the full report.
+
+## CLI
+
+```bash
+rustparity reference.py:mean_py my_rust_ext:mean -n 1000 --rtol 1e-9
+```
+
+The exit code is `0` when every case matches and `1` otherwise, so the command works as a CI gate. Run `rustparity -h` to see all options (`--atol`, `--strict-types`, `--exceptions`, `--no-special-floats`, `--no-bench`, `--seed`).
+
+## Benchmarks
+
+Timing runs only on cases where both implementations returned matching results. Each implementation runs over the full case list `bench_repeat` times (default 5), and the best run is reported. Argument copying happens outside the timed region. These are per-call timings that include Python↔Rust conversion overhead, which is the cost your users will actually pay.
+
+## Example: a real PyO3 port
+
+[`examples/rust_example`](examples/rust_example) contains a small PyO3 crate with a pure-Python reference and a parity test. One of its functions has a subtle bug on purpose, so you can see how a failure is reported:
+
+```bash
+cd examples/rust_example
+pip install maturin && maturin develop --release
+python parity_check.py
+```
+
+## Roadmap
+
+- Shrinking: reduce a failing input to the smallest one that still fails
+- Hypothesis strategy interop
+- Pure-Rust side: compare a Rust crate against Python via a JSON fixture file, without PyO3
+- HTML / Markdown reports for PR comments
+
+## License
+
+MIT
