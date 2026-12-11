@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from typing import Callable
@@ -47,6 +48,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--exceptions", choices=["type", "any", "message"], default="type")
     p.add_argument("--no-special-floats", action="store_true", help="do not generate inf/nan/-0.0")
     p.add_argument("--no-bench", action="store_true")
+    p.add_argument("--no-shrink", action="store_true", help="report failing inputs as found, without shrinking")
+    p.add_argument("--format", choices=["text", "markdown", "json"], default="text", help="output format")
+    p.add_argument("-o", "--output", help="also write the report to this file (in --format)")
     args = p.parse_args(argv)
 
     sys.path.insert(0, str(Path.cwd()))
@@ -54,6 +58,14 @@ def main(argv: list[str] | None = None) -> int:
     cfg = GenConfig(special_floats=not args.no_special_floats)
     report = check(load(args.ref), load(args.impl), n=args.n, seed=args.seed, rtol=args.rtol, atol=args.atol,
                    strict_types=args.strict_types, exceptions=args.exceptions, gen_config=cfg,
-                   bench=not args.no_bench)
-    print(report)
+                   bench=not args.no_bench, shrink=not args.no_shrink)
+    rendered = {"text": lambda: str(report) + "\n", "markdown": report.to_markdown,
+                "json": lambda: report.to_json() + "\n"}[args.format]()
+    sys.stdout.write(rendered)
+    if args.output:
+        Path(args.output).write_text(rendered, encoding="utf-8")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:  # inside GitHub Actions: add a table to the job summary page
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(report.to_markdown() + "\n")
     return 0 if report.ok else 1

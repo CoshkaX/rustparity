@@ -9,4 +9,4 @@ __all__ = [
     "Case", "Difference", "GenConfig", "Generator", "Mismatch", "Report", "Tolerance",
     "assert_parity", "assert_same", "cases_from_signature", "check", "compare", "shrink_case",
 ]
-__version__ = "0.2.0"
+__version__ = "0.3.0"

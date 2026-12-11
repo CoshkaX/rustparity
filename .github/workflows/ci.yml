@@ -28,3 +28,6 @@ jobs:
       - run: pip install examples/rust_example/dist/*.whl
       - run: python parity_check.py
         working-directory: examples/rust_example
+      - name: Parity gate (adds a table to the job summary)
+        run: rustparity reference.py:softmax rp_example:softmax -n 500 --rtol 1e-9 --atol 1e-12 --no-special-floats
+        working-directory: examples/rust_example

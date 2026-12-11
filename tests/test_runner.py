@@ -175,3 +175,33 @@ def test_with_hypothesis():
 
     with pytest.raises(AssertionError):
         bad()
+
+
+def test_report_formats(tmp_path):
+    import json
+    def ref(xs: List[int]) -> int:
+        return sum(xs)
+    def impl(xs: List[int]) -> int:
+        return sum(abs(x) for x in xs)
+    r = check(ref, impl, n=50)
+    d = json.loads(r.to_json())
+    assert d["ok"] is False and d["failures"][0]["input"] == "([-1])"
+    md = r.to_markdown()
+    assert md.startswith("### ❌") and "| cases |" in md and "<details>" in md
+    ok = check(ref, ref, n=20)
+    assert ok.to_markdown().startswith("### ✅") and "x**" in ok.to_markdown()
+
+
+def test_cli_formats_and_github_summary(tmp_path, monkeypatch, capsys):
+    import json
+    mod = tmp_path / "m.py"
+    mod.write_text("from typing import List\n"
+                   "def ref(x: List[int]) -> int: return sum(x)\n"
+                   "def good(x: List[int]) -> int: return sum(sorted(x))\n")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    out = tmp_path / "r.json"
+    assert main([f"{mod}:ref", f"{mod}:good", "-n", "20", "--format", "json", "-o", str(out)]) == 0
+    assert json.loads(out.read_text())["ok"] is True
+    assert json.loads(capsys.readouterr().out)["cases"] == 20
+    assert summary.read_text().startswith("### ✅")

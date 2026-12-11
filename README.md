@@ -1,5 +1,9 @@
 # rustparity
 
+[![CI](https://github.com/CoshkaX/rustparity/actions/workflows/ci.yml/badge.svg)](https://github.com/CoshkaX/rustparity/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+
 **Prove your Rust (PyO3) port behaves like the Python original, and measure the speedup, in one call.**
 
 You rewrote a hot Python function in Rust with PyO3 / maturin. Before you ship it, you need to know two things:
@@ -129,6 +133,30 @@ rustparity reference.py:mean_py my_rust_ext:mean -n 1000 --rtol 1e-9
 
 The exit code is `0` when every case matches and `1` otherwise, so the command works as a CI gate. Run `rustparity -h` to see all options (`--atol`, `--strict-types`, `--exceptions`, `--no-special-floats`, `--no-bench`, `--seed`).
 
+## In CI: reports for pull requests
+
+The CLI can print the report as Markdown or JSON, and write it to a file:
+
+```bash
+rustparity reference.py:softmax my_ext:softmax -n 500 --format markdown -o parity.md
+rustparity reference.py:softmax my_ext:softmax --format json   # for dashboards and scripts
+```
+
+**Inside GitHub Actions** you don't need any flags: when `GITHUB_STEP_SUMMARY` is set, rustparity adds a table to the run's summary page automatically:
+
+```yaml
+- name: Parity gate
+  run: rustparity reference.py:softmax my_ext:softmax -n 500 --rtol 1e-9
+```
+
+> ### ✅ `rp_example.softmax` vs `reference.softmax`
+>
+> | cases | matching | mismatches | ref time | impl time | speedup |
+> |---:|---:|---:|---:|---:|---:|
+> | 500 | 500 | 0 | 0.372 ms | 0.142 ms | **2.62x** |
+
+The step fails when any case diverges, so a pull request that breaks parity can't be merged unnoticed. From Python, use `report.to_markdown()`, `report.to_json()` or `report.to_dict()`.
+
 ## Benchmarks
 
 Timing runs only on cases where both implementations returned matching results. Each implementation runs over the full case list `bench_repeat` times (default 5), and the best run is reported. Argument copying happens outside the timed region. These are per-call timings that include Python↔Rust conversion overhead, which is the cost your users will actually pay.
@@ -146,7 +174,11 @@ python parity_check.py
 ## Roadmap
 
 - Pure-Rust side: compare a Rust crate against Python via a JSON fixture file, without PyO3
-- HTML / Markdown reports for PR comments
+- `rustparity bench` mode: compare scaling across input sizes
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and good first contributions.
 
 ## License
 

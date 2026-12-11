@@ -26,6 +26,10 @@ class Mismatch:
         return f"{head}\n  {self.kind}: {self.detail}"
 
 
+def _md(s: str) -> str:
+    return s.replace("`", "'").replace("|", "\\|")
+
+
 def _trim(s: str, limit: int = 80) -> str:
     return s if len(s) <= limit else s[: limit - 3] + "..."
 
@@ -63,6 +67,53 @@ class Report:
         if self.n_mismatches > len(self.mismatches):
             lines.append(f"  ({self.n_mismatches} failing cases in total, {len(self.mismatches)} distinct shown)")
         return "\n".join(lines)
+
+    def to_dict(self) -> dict:
+        """JSON-serializable summary (inputs and details as strings)."""
+        return {
+            "ok": self.ok,
+            "ref": self.ref_name,
+            "impl": self.impl_name,
+            "cases": self.n_cases,
+            "mismatches": self.n_mismatches,
+            "ref_seconds": self.ref_seconds,
+            "impl_seconds": self.impl_seconds,
+            "speedup": self.speedup,
+            "timed_cases": self.n_timed,
+            "failures": [
+                {"input": repr(m.case), "kind": m.kind, "detail": m.detail,
+                 "shrunk_from": repr(m.original) if m.original is not None else None}
+                for m in self.mismatches
+            ],
+        }
+
+    def to_json(self, indent: int | None = 2) -> str:
+        import json
+        return json.dumps(self.to_dict(), indent=indent, ensure_ascii=False)
+
+    def to_markdown(self) -> str:
+        """Markdown summary for PR comments and GitHub Actions job summaries."""
+        icon = "✅" if self.ok else "❌"
+        lines = [f"### {icon} `{self.impl_name}` vs `{self.ref_name}`", "",
+                 "| cases | matching | mismatches | ref time | impl time | speedup |",
+                 "|---:|---:|---:|---:|---:|---:|"]
+        if self.speedup is not None:
+            times = f"{self.ref_seconds * 1e3:.3f} ms | {self.impl_seconds * 1e3:.3f} ms | **{self.speedup:.2f}x**"
+        else:
+            times = "– | – | –"
+        lines.append(f"| {self.n_cases} | {self.n_cases - self.n_mismatches} | {self.n_mismatches} | {times} |")
+        if self.mismatches:
+            lines += ["", "<details><summary>Failing inputs</summary>", ""]
+            for m in self.mismatches:
+                lines.append(f"- `{_md(repr(m.case))}` → **{m.kind}**")
+                if m.original is not None:
+                    lines.append(f"  - shrunk from `{_md(_trim(repr(m.original)))}`")
+                lines.append("")
+                lines.append("  ```")
+                lines += ["  " + ln for ln in m.detail.splitlines()]
+                lines.append("  ```")
+            lines += ["", "</details>"]
+        return "\n".join(lines) + "\n"
 
     def assert_ok(self) -> None:
         if not self.ok:
