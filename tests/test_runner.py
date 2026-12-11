@@ -1,3 +1,4 @@
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -84,6 +85,33 @@ def test_generator_typed_array():
     def f(x: npt.NDArray[np.int32]) -> None: ...
     arrs = [c.args[0] for c in cases_from_signature(f, 20)]
     assert all(a.dtype == np.int32 for a in arrs)
+
+
+@dataclass
+class ExampleRecord:
+    count: int
+    ratio: "float"
+    tags: list[str] = field(kw_only=True)
+    computed: int = field(init=False)
+
+    def __post_init__(self):
+        self.computed = len(self.tags)
+
+
+def test_generator_builds_dataclass_from_a_parameter_hint():
+    def accepts_record(record: ExampleRecord) -> None: ...
+
+    first = list(cases_from_signature(accepts_record, 20, seed=1))
+    second = list(cases_from_signature(accepts_record, 20, seed=1))
+    assert repr(first) == repr(second)
+    for case in first:
+        record = case.args[0]
+        assert isinstance(record, ExampleRecord)
+        assert isinstance(record.count, int)
+        assert isinstance(record.ratio, float)
+        assert isinstance(record.tags, list)
+        assert all(isinstance(tag, str) for tag in record.tags)
+        assert record.computed == len(record.tags)
 
 
 def test_missing_hints_error():

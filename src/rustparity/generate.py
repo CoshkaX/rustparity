@@ -12,7 +12,7 @@ import random
 import sys
 import types
 import typing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Callable, Iterator
 
 try:
@@ -96,6 +96,10 @@ class Generator:
             k, v = args if args else (str, int)
             n = 0 if self._edge() else r.randint(0, cfg.max_len)
             return {self.value(k): self.value(v) for _ in range(n)}
+        if isinstance(hint, type) and is_dataclass(hint):
+            field_hints = typing.get_type_hints(hint)
+            values = {f.name: self.value(field_hints[f.name]) for f in fields(hint) if f.init}
+            return hint(**values)
         if np is not None and _is_ndarray(hint, origin):
             return self._array(_find_np_scalar(args))
         raise TypeError(f"no generator for type hint {hint!r}; pass explicit inputs")
