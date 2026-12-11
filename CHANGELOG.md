@@ -5,6 +5,7 @@
 - CLI: `--format {text,markdown,json}`, `-o/--output FILE`, `--no-shrink`.
 - In GitHub Actions the CLI automatically adds a results table to the job summary page.
 - Release workflow for publishing to PyPI with trusted publishing (no API tokens).
+- Example crate updated to PyO3 0.29 (fixes two upstream security advisories).
 
 ## 0.2.0
 - Shrinking: each reported failure is reduced to a smaller input that fails the same way (`shrink=True` by default).
