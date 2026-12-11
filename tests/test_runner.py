@@ -1,9 +1,9 @@
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 import numpy as np
 import pytest
 
-from rustparity import Case, Generator, Tolerance, assert_parity, assert_same, cases_from_signature, check, shrink_case
+from rustparity import Case, GenConfig, Generator, Tolerance, assert_parity, assert_same, cases_from_signature, check, shrink_case
 from rustparity.cli import main
 
 
@@ -86,12 +86,36 @@ def test_generator_typed_array():
     assert all(a.dtype == np.int32 for a in arrs)
 
 
+@pytest.mark.parametrize("hint, result_type", [
+    (set, set), (set[int], set), (Set[int], set),
+    (frozenset, frozenset), (frozenset[int], frozenset), (FrozenSet[int], frozenset),
+])
+def test_generator_sets_are_bounded_and_deterministic(hint, result_type):
+    cfg = GenConfig(max_len=4, edge_prob=0)
+    left = Generator(seed=17, config=cfg)
+    right = Generator(seed=17, config=cfg)
+    values = [left.value(hint) for _ in range(20)]
+    assert values == [right.value(hint) for _ in values]
+    assert any(values)
+    assert all(type(value) is result_type and len(value) <= 4 for value in values)
+    assert all(isinstance(item, int) for value in values for item in value)
+    assert Generator(config=GenConfig(edge_prob=1)).value(hint) == result_type()
+
+
+def test_set_type_hint_from_signature():
+    def takes_strings(items: frozenset[str]) -> None: ...
+    cases = list(cases_from_signature(takes_strings, 20, seed=2))
+    assert any(case.args[0] for case in cases)
+    assert all(isinstance(case.args[0], frozenset) for case in cases)
+    assert all(isinstance(item, str) for case in cases for item in case.args[0])
+
+
 def test_missing_hints_error():
     def f(x): ...
     with pytest.raises(TypeError, match="without type hints"):
         list(cases_from_signature(f, 1))
     with pytest.raises(TypeError):
-        Generator().value(set)
+        Generator().value(object)
 
 
 def test_assert_parity():
