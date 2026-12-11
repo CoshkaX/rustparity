@@ -1,10 +1,11 @@
 name: Release
 
-# Publishes to PyPI. Run it from Actions -> Release -> "Run workflow".
-# One-time setup on pypi.org: add a "pending trusted publisher" with
-#   owner: CoshkaX, repository: rustparity, workflow: release.yml, environment: pypi
-# Once that works, add "release: types: [published]" below to publish on every GitHub Release.
+# Publishes to PyPI when a GitHub Release is published (or manually from the Actions tab).
+# Uses PyPI trusted publishing: no API tokens are stored in the repository.
+# Remember to bump the version in pyproject.toml and __init__.py before releasing.
 on:
+  release:
+    types: [published]
   workflow_dispatch:
 
 jobs:

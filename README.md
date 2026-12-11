@@ -1,5 +1,6 @@
 # rustparity
 
+[![PyPI](https://img.shields.io/pypi/v/rustparity.svg)](https://pypi.org/project/rustparity/)
 [![CI](https://github.com/CoshkaX/rustparity/actions/workflows/ci.yml/badge.svg)](https://github.com/CoshkaX/rustparity/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
