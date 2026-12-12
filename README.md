@@ -188,10 +188,12 @@ Failing tests show the full report, including the shrunk input. Raise or lower t
 ## CLI
 
 ```bash
-rustparity reference.py:mean_py my_rust_ext:mean -n 1000 --rtol 1e-9
+rustparity reference.py:mean_py my_ext:mean -n 1000 --rtol 1e-9    # compare two functions (same as `rustparity check ...`)
+rustparity scan reference.py my_ext --exclude helper               # every function the two modules share
+rustparity scale reference.py:parse my_ext:parse --svg chart.svg   # timing across input sizes + crossover
 ```
 
-The exit code is `0` when every case matches and `1` otherwise, so the command works as a CI gate. Run `rustparity -h` to see all options (`--atol`, `--strict-types`, `--exceptions`, `--no-special-floats`, `--no-bench`, `--seed`).
+Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h` or `rustparity scale -h` to see all options. Common ones are `--rtol`, `--atol`, `--strict-types`, `--seed`, `--format {text,markdown,json}` and `-o FILE`.
 
 ## In CI: reports for pull requests
 
@@ -233,7 +235,9 @@ python parity_check.py
 
 ## Roadmap
 
-- Pure-Rust side: compare a Rust crate against Python via a JSON fixture file, without PyO3
+- More input types from type hints: `set[T]`, dataclasses ([good first issues](https://github.com/CoshkaX/rustparity/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22))
+- CuPy arrays in comparisons
+- More real-world example ports (numba and Cython work too, not only PyO3)
 
 ## Contributing
 
