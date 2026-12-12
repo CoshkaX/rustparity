@@ -1,3 +1,4 @@
+from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 import numpy as np
@@ -108,6 +109,33 @@ def test_set_type_hint_from_signature():
     assert any(case.args[0] for case in cases)
     assert all(isinstance(case.args[0], frozenset) for case in cases)
     assert all(isinstance(item, str) for case in cases for item in case.args[0])
+
+
+@dataclass
+class ExampleRecord:
+    count: int
+    ratio: "float"
+    tags: list[str] = field(kw_only=True)
+    computed: int = field(init=False)
+
+    def __post_init__(self):
+        self.computed = len(self.tags)
+
+
+def test_generator_builds_dataclass_from_a_parameter_hint():
+    def accepts_record(record: ExampleRecord) -> None: ...
+
+    first = list(cases_from_signature(accepts_record, 20, seed=1))
+    second = list(cases_from_signature(accepts_record, 20, seed=1))
+    assert repr(first) == repr(second)
+    for case in first:
+        record = case.args[0]
+        assert isinstance(record, ExampleRecord)
+        assert isinstance(record.count, int)
+        assert isinstance(record.ratio, float)
+        assert isinstance(record.tags, list)
+        assert all(isinstance(tag, str) for tag in record.tags)
+        assert record.computed == len(record.tags)
 
 
 def test_missing_hints_error():
