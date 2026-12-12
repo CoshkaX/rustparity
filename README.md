@@ -58,7 +58,7 @@ The only runtime dependency is `numpy`.
 | `bool` | exact, never equal to `int` |
 | `list` / `tuple` / `dict` / `set` | recursive; `list` and `tuple` count as the same unless `strict_types=True` |
 | `numpy.ndarray`, numpy scalars | shape, then `isclose` elementwise; reports the first bad index |
-| `torch.Tensor`, JAX arrays | converted to numpy (torch/jax are never imported by rustparity) |
+| `torch.Tensor`, JAX arrays, CuPy arrays | converted to numpy (torch/jax/cupy are never imported by rustparity) |
 | `pandas` / `polars` `DataFrame` and `Series` | column names, then column-by-column |
 | exceptions | same class name (`"type"`), both raise (`"any"`), or class + message (`"message"`) |
 
@@ -68,7 +68,7 @@ Differences come with a path such as `$['scores'][3]` or `$[1, 2]`, so you can s
 
 When you don't pass `inputs=`, `rustparity` reads the reference function's type hints and generates `n` deterministic cases (set the seed with `seed=`). Edge cases are mixed in on purpose: `0`, `±1`, the integer range limits, empty containers, `inf`, `-inf`, `nan`, `-0.0`, and subnormal floats. Strings include Turkish characters, emoji, tabs, and newlines.
 
-Supported hints: `int`, `float`, `bool`, `str`, `bytes`, `None`, `Optional`/`Union`, `Literal`, `list[T]`, `tuple[...]`, `dict[K, V]`, `np.ndarray`, `npt.NDArray[np.int32]` (and other dtypes).
+Supported hints: `int`, `float`, `bool`, `str`, `bytes`, `None`, `Optional`/`Union`, `Literal`, `list[T]`, `tuple[...]`, `dict[K, V]`, `set[T]`, `frozenset[T]`, dataclasses (built from their field types), `np.ndarray`, `npt.NDArray[np.int32]` (and other dtypes).
 
 You can tune generation, for example to match a Rust `i32` argument:
 
@@ -88,7 +88,7 @@ Inputs are deep-copied before each call, so an implementation that mutates its a
 
 ## Shrinking
 
-A failing input found among random cases is often long and noisy. rustparity automatically shrinks each reported failure to a smaller input that fails *the same way*: it drops list elements, moves numbers toward zero, and removes dict keys.
+A failing input found among random cases is often long and noisy. rustparity automatically shrinks each reported failure to a smaller input that fails *the same way*: it drops list and set elements, moves numbers toward zero, removes dict keys, and simplifies dataclass fields.
 
 ```
 [FAIL] my_ext.total vs reference.total: 56/200 cases match
@@ -235,8 +235,8 @@ python parity_check.py
 
 ## Roadmap
 
-- More input types from type hints: `set[T]`, dataclasses ([good first issues](https://github.com/CoshkaX/rustparity/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22))
-- CuPy arrays in comparisons
+- Size-scaling for set and dataclass arguments in `scale`
+- More [good first issues](https://github.com/CoshkaX/rustparity/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 - More real-world example ports (numba and Cython work too, not only PyO3)
 
 ## Contributing

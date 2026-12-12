@@ -46,6 +46,8 @@ class GenConfig:
     edge_prob: float = 0.2
 
 
+_MAX_DATACLASS_DEPTH = 20
+
 _ALPHABET = "abcXYZ019 _-.çğıİöşüÇĞÖŞÜ€😀\n\t"
 
 _SPECIAL_FLOATS = [0.0, -0.0, 1.0, -1.0, 1e-308, 5e-324, float("inf"), float("-inf"), float("nan")]
@@ -55,6 +57,7 @@ class Generator:
     def __init__(self, seed: int = 0, config: GenConfig | None = None):
         self.rng = random.Random(seed)
         self.cfg = config or GenConfig()
+        self._dataclass_depth = 0
 
     def _edge(self) -> bool:
         return self.rng.random() < self.cfg.edge_prob
@@ -106,12 +109,26 @@ class Generator:
             n = 0 if self._edge() else r.randint(0, cfg.max_len)
             return {self.value(k): self.value(v) for _ in range(n)}
         if isinstance(hint, type) and is_dataclass(hint):
-            field_hints = typing.get_type_hints(hint)
-            values = {f.name: self.value(field_hints[f.name]) for f in fields(hint) if f.init}
-            return hint(**values)
+            return self._dataclass(hint)
         if np is not None and _is_ndarray(hint, origin):
             return self._array(_find_np_scalar(args))
         raise GenerationError(f"no generator for type hint {hint!r}; pass explicit inputs")
+
+    def _dataclass(self, cls: type) -> Any:
+        if self._dataclass_depth >= _MAX_DATACLASS_DEPTH:
+            raise GenerationError(
+                f"{cls.__name__}: dataclasses nested more than {_MAX_DATACLASS_DEPTH} levels deep "
+                "(does a field always contain the same dataclass?); pass explicit inputs")
+        try:
+            field_hints = typing.get_type_hints(cls)
+        except Exception as exc:  # unresolvable forward reference, bad annotation, ...
+            raise GenerationError(f"cannot resolve the type hints of dataclass {cls.__name__}: {exc}") from exc
+        self._dataclass_depth += 1
+        try:
+            values = {f.name: self.value(field_hints[f.name]) for f in fields(cls) if f.init}
+        finally:
+            self._dataclass_depth -= 1
+        return cls(**values)
 
     def sized(self, hint: Any, n: int) -> Any:
         """Like :meth:`value`, but a size-dependent top-level value gets exactly ``n`` elements.

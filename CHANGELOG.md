@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- Generate inputs for `set[T]` / `frozenset[T]` (and `typing.Set` / `typing.FrozenSet`) type hints. Thanks @Aaditya1305 (#6).
+- Generate dataclass inputs from their field types. Thanks @Aaditya1305 (#7).
+- Compare CuPy arrays through their NumPy host values. Thanks @Aaditya1305 (#8).
+- Shrinking now also reduces sets and dataclass fields.
+- Self-referencing dataclasses and unresolvable annotations raise `GenerationError` (reported as skipped by `scan`) instead of crashing.
+
 ## 0.4.0
 - **`rustparity scale`** / `rustparity.scale()`: time both implementations across input sizes, check results at every size, estimate the crossover size where the candidate starts to win, and draw an SVG chart (`--svg`). Speedups within 5% of 1.0x are treated as noise.
 - **`rustparity scan`** / `rustparity.scan()`: match every public function of a reference module with the implementation module by name and check them all; `--only`, `--exclude`, `--strict`, per-function `overrides`.

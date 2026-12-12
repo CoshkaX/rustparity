@@ -257,3 +257,45 @@ def test_cli_formats_and_github_summary(tmp_path, monkeypatch, capsys):
     assert json.loads(out.read_text())["ok"] is True
     assert json.loads(capsys.readouterr().out)["cases"] == 20
     assert summary.read_text().startswith("### ✅")
+
+
+@dataclass
+class _Loop:
+    child: "_Loop"
+
+
+@dataclass
+class _Unresolvable:
+    x: "DoesNotExist"  # noqa: F821
+
+
+def test_dataclass_edge_cases_raise_generation_error():
+    from rustparity import GenerationError, scan
+    import types
+    with pytest.raises(GenerationError, match="nested more than"):
+        Generator(1).value(_Loop)
+    with pytest.raises(GenerationError, match="cannot resolve"):
+        Generator(1).value(_Unresolvable)
+    ref, impl = types.ModuleType("dc_ref"), types.ModuleType("dc_impl")
+    def f(x: _Loop) -> int: return 1
+    f.__module__ = "dc_ref"
+    ref.f, impl.f = f, f
+    r = scan(ref, impl, bench=False)  # skipped, not a crash
+    assert r.entries[0].status == "skipped" and r.ok
+
+
+def test_shrinks_sets_and_dataclasses():
+    def ref(xs: Set[int]) -> int:
+        return sum(xs)
+    def impl(xs: Set[int]) -> int:
+        return sum(x for x in xs if x >= 0)
+    m = check(ref, impl, n=200, bench=False).mismatches[0]
+    assert m.case.args == ({-1},)
+
+    def total(o: ExampleRecord) -> int:
+        return o.count
+    def total_bad(o: ExampleRecord) -> int:
+        return abs(o.count)
+    m = check(total, total_bad, n=200, bench=False).mismatches[0]
+    rec = m.case.args[0]
+    assert rec.count == -1 and rec.ratio == 0.0 and rec.tags == [] and rec.computed == 0

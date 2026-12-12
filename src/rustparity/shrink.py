@@ -7,6 +7,7 @@ and keep any that still fail with the same mismatch kind.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from typing import Any, Callable, Iterator
 
@@ -57,12 +58,25 @@ def candidates(v: Any) -> Iterator[Any]:
                     yield v / 2
     elif isinstance(v, (str, bytes, list, tuple)):
         yield from _seq_candidates(v)
+    elif isinstance(v, (set, frozenset)):
+        items = sorted(v, key=repr)  # deterministic order for a stable shrink
+        for c in _seq_candidates(items):
+            yield type(v)(c)
     elif isinstance(v, dict):
         for k in list(v):
             yield {kk: vv for kk, vv in v.items() if kk != k}
         for k, val in v.items():
             for c in candidates(val):
                 yield {**v, k: c}
+    elif dataclasses.is_dataclass(v) and not isinstance(v, type):
+        for f in dataclasses.fields(v):
+            if not f.init:
+                continue
+            for c in candidates(getattr(v, f.name)):
+                try:
+                    yield dataclasses.replace(v, **{f.name: c})
+                except Exception:  # __post_init__ may reject the simpler value
+                    continue
     elif np is not None and isinstance(v, np.ndarray) and v.ndim >= 1 and v.shape[0] > 0:
         n = v.shape[0]
         yield v[:0]
