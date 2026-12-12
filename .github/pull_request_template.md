@@ -25,4 +25,4 @@
 - [ ] I updated the README / CHANGELOG if users will notice the change
 - [ ] I used AI tools for part of this PR, and I have read, understood and run all of it
 
-See [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md) for details.
+See [CONTRIBUTING.md](https://github.com/CoshkaX/rustparity/blob/main/CONTRIBUTING.md) for details.
