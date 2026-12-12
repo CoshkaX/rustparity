@@ -243,6 +243,10 @@ python parity_check.py
 
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and good first contributions.
 
+## See also
+
+- [awesome-python-to-rust](https://github.com/CoshkaX/awesome-python-to-rust) - A curated list of tools and resources for moving Python code to Rust: profiling, bindings, interop, verification and benchmarks.
+
 ## License
 
 MIT
