@@ -42,7 +42,7 @@ class GenConfig:
     int_range: tuple[int, int] = (-(2**31), 2**31 - 1)
     float_range: tuple[float, float] = (-1e6, 1e6)
     special_floats: bool = True  # include inf, -inf, nan, -0.0
-    max_len: int = 16  # for str / list / dict / 1-D arrays
+    max_len: int = 16  # for str / list / set / dict / 1-D arrays
     edge_prob: float = 0.2
 
 
@@ -93,6 +93,10 @@ class Generator:
             inner = args[0] if args else int
             n = 0 if self._edge() else r.randint(0, cfg.max_len)
             return [self.value(inner) for _ in range(n)]
+        if (collection := origin or hint) in (set, frozenset):
+            inner = args[0] if args else int
+            n = 0 if self._edge() else r.randint(0, cfg.max_len)
+            return collection(self.value(inner) for _ in range(n))
         if origin in (tuple, typing.Tuple):
             if len(args) == 2 and args[1] is Ellipsis:
                 return tuple(self.value(args[0]) for _ in range(r.randint(0, cfg.max_len)))
