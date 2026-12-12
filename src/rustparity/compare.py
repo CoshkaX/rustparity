@@ -1,7 +1,7 @@
 """Tolerant, recursive comparison of results from two implementations.
 
 Handles Python scalars, containers, numpy arrays/scalars, and (without
-importing them) torch / jax tensors and pandas / polars frames and series.
+importing them) torch / jax tensors, CuPy arrays, and pandas / polars frames and series.
 """
 
 from __future__ import annotations
@@ -51,6 +51,8 @@ def normalize(x: Any) -> Any:
     mod, name = _kind(x)
     if mod == "torch" and name in ("Tensor", "Parameter"):
         return x.detach().cpu().numpy()
+    if mod == "cupy" and name == "ndarray":
+        return x.get()
     if mod in ("jax", "jaxlib") or name == "ArrayImpl":
         return np.asarray(x)
     if mod in ("pandas", "polars") and name == "DataFrame":

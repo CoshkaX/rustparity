@@ -72,6 +72,24 @@ def test_torch_tensor():
     assert compare(torch.ones(3), np.ones(3, dtype=np.float32)) is None
 
 
+def test_cupy_ndarray_uses_host_values():
+    class ndarray:
+        __module__ = "cupy._core.core"
+
+        def get(self):
+            return np.array([1.0, 2.0])
+
+    assert compare(ndarray(), np.array([1.0, 2.0])) is None
+    assert compare(np.array([1.0, 3.0]), ndarray()).path == "$[1]"
+
+
+def test_cupy_array():
+    cupy = pytest.importorskip("cupy")
+    if not cupy.cuda.is_available():
+        pytest.skip("CuPy needs an available GPU")
+    assert compare(cupy.arange(3), np.arange(3)) is None
+
+
 def test_math_isclose_consistency():
     assert compare(1e300, 1e300 * (1 + 1e-9)) is None
     assert not math.isnan(1.0)
