@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rustparity"
-version = "0.4.0"
+version = "0.4.1"
 description = "Prove your Rust (PyO3) port behaves like the Python original, and measure the speedup."
 readme = "README.md"
 requires-python = ">=3.10"

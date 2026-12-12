@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 - Generate inputs for `set[T]` / `frozenset[T]` (and `typing.Set` / `typing.FrozenSet`) type hints. Thanks @Aaditya1305 (#6).
 - Generate dataclass inputs from their field types. Thanks @Aaditya1305 (#7).
 - Compare CuPy arrays through their NumPy host values. Thanks @Aaditya1305 (#8).
