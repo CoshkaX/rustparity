@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
-      - run: pip install -e . maturin
+      - run: pip install -e . maturin pytest
       - run: maturin build --release -o dist
         working-directory: examples/rust_example
       - run: pip install examples/rust_example/dist/*.whl
@@ -30,4 +30,13 @@ jobs:
         working-directory: examples/rust_example
       - name: Parity gate (adds a table to the job summary)
         run: rustparity reference.py:softmax rp_example:softmax -n 500 --rtol 1e-9 --atol 1e-12 --no-special-floats
+        working-directory: examples/rust_example
+      - name: Scan the whole module (mean is broken on purpose, so it is excluded)
+        run: rustparity scan reference.py rp_example --exclude mean -n 300 --rtol 1e-9 --atol 1e-12 --no-special-floats
+        working-directory: examples/rust_example
+      - name: Scaling benchmark
+        run: rustparity scale reference.py:softmax rp_example:softmax --rtol 1e-9 --atol 1e-12 --svg scaling.svg
+        working-directory: examples/rust_example
+      - name: pytest plugin
+        run: pytest -p no:cacheprovider test_parity.py
         working-directory: examples/rust_example

@@ -1,0 +1,50 @@
+"""pytest plugin (auto-registered when rustparity is installed).
+
+Adds ``--rustparity-n`` / ``--rustparity-seed`` and a ``parity`` fixture. Tests
+made with :func:`rustparity.parity_test` / :func:`rustparity.parity_tests` and the
+fixture all honour those options; plain ``check()`` calls are not affected.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+import pytest
+
+from . import _pytest_state
+from .runner import Report, check
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    group = parser.getgroup("rustparity", "rustparity parity checks")
+    group.addoption("--rustparity-n", type=int, default=None, metavar="N",
+                    help="number of generated cases per parity test (overrides the value in code)")
+    group.addoption("--rustparity-seed", type=int, default=None, metavar="SEED",
+                    help="seed for generated inputs (overrides the value in code)")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    _pytest_state.OPTIONS["n"] = config.getoption("--rustparity-n")
+    _pytest_state.OPTIONS["seed"] = config.getoption("--rustparity-seed")
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    _pytest_state.OPTIONS.update(n=None, seed=None)
+
+
+class _Fixture:
+    """Value of the ``parity`` fixture."""
+
+    def check(self, ref: Callable, impl: Callable, inputs: Any = None, **kwargs: Any) -> Report:
+        """Run :func:`rustparity.check`; fail the test with the full report on any mismatch."""
+        kwargs.setdefault("bench", False)
+        report = check(ref, impl, inputs, **_pytest_state.apply(kwargs))
+        if not report.ok:
+            pytest.fail(str(report), pytrace=False)
+        return report
+
+
+@pytest.fixture
+def parity() -> _Fixture:
+    """``parity.check(ref, impl, ...)`` runs a parity check and fails the test on any mismatch."""
+    return _Fixture()

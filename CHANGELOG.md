@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+- **`rustparity scale`** / `rustparity.scale()`: time both implementations across input sizes, check results at every size, estimate the crossover size where the candidate starts to win, and draw an SVG chart (`--svg`). Speedups within 5% of 1.0x are treated as noise.
+- **`rustparity scan`** / `rustparity.scan()`: match every public function of a reference module with the implementation module by name and check them all; `--only`, `--exclude`, `--strict`, per-function `overrides`.
+- **pytest plugin**: `parity_test(...)` and `parity_tests(module, module)` turn checks into tests (one per function), a `parity` fixture, and `--rustparity-n` / `--rustparity-seed` options.
+- `GenerationError` for inputs that can't be generated from type hints; `case_for_size()` and `Generator.sized()`.
+- CLI uses subcommands (`check`, `scan`, `scale`); `rustparity REF IMPL` still works. Load errors exit with code 2.
+
 ## 0.3.0
 - Reports as Markdown or JSON: `report.to_markdown()`, `report.to_json()`, `report.to_dict()`.
 - CLI: `--format {text,markdown,json}`, `-o/--output FILE`, `--no-shrink`.

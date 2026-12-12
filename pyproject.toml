@@ -4,17 +4,18 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rustparity"
-version = "0.3.0"
+version = "0.4.0"
 description = "Prove your Rust (PyO3) port behaves like the Python original, and measure the speedup."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["rust", "pyo3", "maturin", "differential-testing", "parity", "benchmark", "numpy"]
+keywords = ["rust", "pyo3", "maturin", "differential-testing", "parity", "benchmark", "numpy", "pytest"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
     "Topic :: Software Development :: Testing",
+    "Framework :: Pytest",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = ["numpy>=1.22"]
@@ -24,6 +25,9 @@ dev = ["pytest>=7", "pandas", "hypothesis"]
 
 [project.scripts]
 rustparity = "rustparity.cli:main"
+
+[project.entry-points.pytest11]
+rustparity = "rustparity.pytest_plugin"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rustparity"]

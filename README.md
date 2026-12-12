@@ -100,6 +100,54 @@ A failing input found among random cases is often long and noisy. rustparity aut
 
 Pass `shrink=False` to turn this off.
 
+## Scan a whole module
+
+Porting a module with many functions? Pair them up by name and check all of them in one go:
+
+```bash
+rustparity scan reference.py my_ext
+```
+
+```
+[FAIL] scan rp_example vs reference: 2 pass, 1 fail, 0 skipped
+  function                 status     cases  mismatch   speedup
+  dot                      pass         300         0     1.27x
+  mean                     fail         300        80     0.81x
+  softmax                  pass         300         0     2.61x
+```
+
+Every public function defined in the reference module is matched with a same-named function in the implementation module. Functions without type hints are reported as `skipped`, not failed. Functions missing from the implementation are listed so you can track how far the port has come.
+
+Useful options: `--only a,b`, `--exclude c`, and `--strict` (which also fails on skipped or missing functions). From Python:
+
+```python
+report = rustparity.scan(reference, my_ext, rtol=1e-9,
+                         overrides={"dot": {"inputs": [([1.0, 2.0], [3.0, 4.0])]}})
+print(report)
+```
+
+## Where does Rust start to win? (scaling)
+
+Every PyO3 call has a fixed cost for crossing the boundary and converting arguments. For small inputs that cost can make the port **slower** than Python. `scale` times both versions across input sizes, checks the results still match at every size, and estimates the crossover:
+
+```bash
+rustparity scale reference.py:parse my_ext:parse --svg scaling.svg
+```
+
+![Scaling chart with illustrative data: the candidate is slower below about 50 elements and about 12x faster at 100,000](docs/scaling-example.svg)
+
+*The chart above uses illustrative numbers to show what a crossover looks like; it is not a measurement.*
+
+Every list, str, bytes, dict and ndarray argument gets exactly `size` elements (default sizes: 10, 100, 1,000, 10,000, 100,000). Speedups within 5% of 1.0x count as "about the same", so timing noise doesn't produce a fake crossover. On the example crate, `scale` showed that the Rust `mean` is **not faster at any size**: converting `list[float]` to `Vec<f64>` costs more than Python's built-in `sum`. The port isn't worth it.
+
+```python
+report = rustparity.scale(reference.parse, my_ext.parse, sizes=[10, 100, 1000, 10000])
+print(report.verdict)          # "candidate is faster from about 50 elements up"
+report.save_svg("scaling.svg")
+```
+
+Use `make_input=lambda n: ...` when the size-dependent input can't be generated from type hints. Functions should not mutate their inputs, because the same objects are reused across timing loops.
+
 ## Using with Hypothesis
 
 Already use [Hypothesis](https://hypothesis.readthedocs.io)? Keep your strategies and let rustparity do the comparison. `assert_same` checks a single call with the same tolerance and exception rules as `check`, and Hypothesis handles generation and shrinking:
@@ -117,14 +165,25 @@ Use `check` when you also want the speedup numbers or don't want to write strate
 
 ## pytest
 
-```python
-from rustparity import assert_parity
+Installing rustparity also installs a pytest plugin. One line gives you one test per shared function:
 
-def test_mean_parity():
-    assert_parity(mean_py, my_rust_ext.mean, n=500, rtol=1e-9)
+```python
+# test_parity.py
+import reference, my_ext
+from rustparity import parity_test, parity_tests
+
+test_my_ext = parity_tests(reference, my_ext, rtol=1e-9)            # test_my_ext[softmax], test_my_ext[dot], ...
+test_mean = parity_test(reference.mean, my_ext.mean, rtol=1e-9)    # a single function
 ```
 
-`assert_parity` skips benchmarking by default and raises `AssertionError` with the full report.
+Or use the `parity` fixture inside your own tests:
+
+```python
+def test_softmax(parity):
+    parity.check(reference.softmax, my_ext.softmax, rtol=1e-9)
+```
+
+Failing tests show the full report, including the shrunk input. Raise or lower the effort from the command line without touching code: `pytest --rustparity-n 2000 --rustparity-seed 7`. Plain `assert_parity(ref, impl, ...)` still works too.
 
 ## CLI
 
@@ -175,7 +234,6 @@ python parity_check.py
 ## Roadmap
 
 - Pure-Rust side: compare a Rust crate against Python via a JSON fixture file, without PyO3
-- `rustparity bench` mode: compare scaling across input sizes
 
 ## Contributing
 

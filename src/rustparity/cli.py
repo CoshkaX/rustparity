@@ -1,64 +1,106 @@
-"""Command line: ``rustparity REF IMPL [-n 500] [--rtol 1e-6]``.
+"""Command line.
 
-REF / IMPL are ``module:function`` or ``path/to/file.py:function``.
+    rustparity [check] REF IMPL [options]        compare two functions
+    rustparity scan REF_MODULE IMPL_MODULE [...] compare every function the modules share
+    rustparity scale REF IMPL [--sizes ...]      find the input size where IMPL starts to win
+
+REF / IMPL are ``module:function`` or ``path/to/file.py:function``; modules are
+``module`` or ``path/to/file.py``. ``check`` is the default, so the 0.x form
+``rustparity REF IMPL`` keeps working.
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib
-import importlib.util
 import os
 import sys
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
-from .runner import check
+from ._loading import load_callable
+from .generate import GenConfig
 
-
-def load(spec: str) -> Callable:
-    if ":" not in spec:
-        raise SystemExit(f"error: {spec!r} must look like module:function or file.py:function")
-    target, attr = spec.rsplit(":", 1)
-    if target.endswith(".py"):
-        path = Path(target).resolve()
-        mod_spec = importlib.util.spec_from_file_location(path.stem, path)
-        if mod_spec is None or mod_spec.loader is None:
-            raise SystemExit(f"error: cannot load {path}")
-        module = importlib.util.module_from_spec(mod_spec)
-        sys.modules[path.stem] = module
-        mod_spec.loader.exec_module(module)
-    else:
-        module = importlib.import_module(target)
-    obj = module
-    for part in attr.split("."):
-        obj = getattr(obj, part)
-    return obj
+COMMANDS = ("check", "scan", "scale")
 
 
-def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="rustparity", description="Check a Rust (PyO3) port against its Python reference.")
-    p.add_argument("ref", help="reference implementation, module:function or file.py:function")
-    p.add_argument("impl", help="candidate implementation, same format")
-    p.add_argument("-n", type=int, default=200, help="number of generated cases (default 200)")
+def load(spec: str) -> Callable:  # kept for backwards compatibility
+    try:
+        return load_callable(spec)
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from None
+
+
+def _common(p: argparse.ArgumentParser, *, cases: bool = True) -> None:
+    if cases:
+        p.add_argument("-n", type=int, default=200, help="generated cases per function (default 200)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--rtol", type=float, default=1e-7)
     p.add_argument("--atol", type=float, default=0.0)
     p.add_argument("--strict-types", action="store_true", help="list!=tuple, int!=float, dtypes must match")
+    p.add_argument("--format", choices=["text", "markdown", "json"], default="text", help="output format")
+    p.add_argument("-o", "--output", help="also write the report to this file (in --format)")
+
+
+def _check_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument("--exceptions", choices=["type", "any", "message"], default="type")
     p.add_argument("--no-special-floats", action="store_true", help="do not generate inf/nan/-0.0")
     p.add_argument("--no-bench", action="store_true")
     p.add_argument("--no-shrink", action="store_true", help="report failing inputs as found, without shrinking")
-    p.add_argument("--format", choices=["text", "markdown", "json"], default="text", help="output format")
-    p.add_argument("-o", "--output", help="also write the report to this file (in --format)")
-    args = p.parse_args(argv)
 
+
+def _parser(command: str) -> argparse.ArgumentParser:
+    if command == "check":
+        p = argparse.ArgumentParser(
+            prog="rustparity [check]",
+            description="Check a Rust (PyO3) port against its Python reference. "
+                        "Other commands: 'rustparity scan -h', 'rustparity scale -h'.")
+        p.add_argument("ref", help="reference implementation, module:function or file.py:function")
+        p.add_argument("impl", help="candidate implementation, same format")
+        _common(p)
+        _check_opts(p)
+    elif command == "scan":
+        p = argparse.ArgumentParser(prog="rustparity scan",
+                                    description="Check every public function of REF_MODULE that IMPL_MODULE also has.")
+        p.add_argument("ref", help="reference module, e.g. reference.py or mypkg.reference")
+        p.add_argument("impl", help="implementation module, e.g. my_ext")
+        p.add_argument("--only", help="comma-separated function names to check")
+        p.add_argument("--exclude", help="comma-separated function names to skip")
+        p.add_argument("--strict", action="store_true",
+                       help="also fail when functions are skipped or missing from IMPL_MODULE")
+        _common(p)
+        _check_opts(p)
+    else:
+        p = argparse.ArgumentParser(prog="rustparity scale",
+                                    description="Time both implementations across input sizes and find the "
+                                                "size where IMPL becomes faster.")
+        p.add_argument("ref", help="reference implementation, module:function or file.py:function")
+        p.add_argument("impl", help="candidate implementation, same format")
+        p.add_argument("--sizes", default="10,100,1000,10000,100000",
+                       help="comma-separated input sizes (default 10,100,1000,10000,100000)")
+        p.add_argument("--svg", help="write a chart to this .svg file")
+        p.add_argument("--min-time", type=float, default=0.05, help="seconds of timing per size and side")
+        _common(p, cases=False)
+    return p
+
+
+def _names(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    return [v.strip() for v in value.split(",") if v.strip()]
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    command = argv.pop(0) if argv and argv[0] in COMMANDS else "check"
+    args = _parser(command).parse_args(argv)
     sys.path.insert(0, str(Path.cwd()))
-    from .generate import GenConfig
-    cfg = GenConfig(special_floats=not args.no_special_floats)
-    report = check(load(args.ref), load(args.impl), n=args.n, seed=args.seed, rtol=args.rtol, atol=args.atol,
-                   strict_types=args.strict_types, exceptions=args.exceptions, gen_config=cfg,
-                   bench=not args.no_bench, shrink=not args.no_shrink)
+
+    try:
+        report, ok = _run(command, args)
+    except (ImportError, FileNotFoundError, AttributeError, ValueError, TypeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     rendered = {"text": lambda: str(report) + "\n", "markdown": report.to_markdown,
                 "json": lambda: report.to_json() + "\n"}[args.format]()
     sys.stdout.write(rendered)
@@ -68,4 +110,31 @@ def main(argv: list[str] | None = None) -> int:
     if summary:  # inside GitHub Actions: add a table to the job summary page
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write(report.to_markdown() + "\n")
-    return 0 if report.ok else 1
+    return 0 if ok else 1
+
+
+def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
+    tol = dict(rtol=args.rtol, atol=args.atol, strict_types=args.strict_types)
+    if command == "scale":
+        from .scaling import scale
+        try:
+            sizes = [int(s) for s in args.sizes.split(",") if s.strip()]
+        except ValueError:
+            raise ValueError(f"--sizes must be comma-separated integers, got {args.sizes!r}") from None
+        report = scale(load_callable(args.ref), load_callable(args.impl), sizes, seed=args.seed,
+                       min_time=args.min_time, **tol)
+        if args.svg:
+            report.save_svg(args.svg)
+        return report, report.ok
+
+    opts = dict(n=args.n, seed=args.seed, exceptions=args.exceptions,
+                gen_config=GenConfig(special_floats=not args.no_special_floats),
+                bench=not args.no_bench, shrink=not args.no_shrink, **tol)
+    if command == "scan":
+        from .scan import scan
+        report = scan(args.ref, args.impl, only=_names(args.only), exclude=_names(args.exclude) or (), **opts)
+        return report, (report.strict_ok if args.strict else report.ok)
+
+    from .runner import check
+    report = check(load_callable(args.ref), load_callable(args.impl), **opts)
+    return report, report.ok

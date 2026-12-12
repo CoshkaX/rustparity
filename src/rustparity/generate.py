@@ -21,6 +21,10 @@ except ImportError:  # pragma: no cover
     np = None  # type: ignore[assignment]
 
 
+class GenerationError(TypeError):
+    """Inputs cannot be generated automatically (missing or unsupported type hints). Pass ``inputs=``."""
+
+
 @dataclass
 class Case:
     """One call: ``fn(*args, **kwargs)``."""
@@ -42,6 +46,8 @@ class GenConfig:
     edge_prob: float = 0.2
 
 
+_ALPHABET = "abcXYZ019 _-.çğıİöşüÇĞÖŞÜ€😀\n\t"
+
 _SPECIAL_FLOATS = [0.0, -0.0, 1.0, -1.0, 1e-308, 5e-324, float("inf"), float("-inf"), float("nan")]
 
 
@@ -58,7 +64,7 @@ class Generator:
         origin, args = typing.get_origin(hint), typing.get_args(hint)
 
         if hint is Any or hint is inspect.Parameter.empty:
-            raise TypeError("cannot generate a value without a type hint; pass explicit inputs")
+            raise GenerationError("cannot generate a value without a type hint; pass explicit inputs")
         if origin is typing.Union or (sys.version_info >= (3, 10) and origin is types.UnionType):
             return self.value(r.choice(args))
         if origin is typing.Literal:
@@ -79,8 +85,7 @@ class Generator:
             return r.uniform(*cfg.float_range)
         if hint is str:
             n = 0 if self._edge() else r.randint(0, cfg.max_len)
-            alphabet = "abcXYZ019 _-.çğıİöşüÇĞÖŞÜ€😀\n\t"
-            return "".join(r.choice(alphabet) for _ in range(n))
+            return "".join(r.choice(_ALPHABET) for _ in range(n))
         if hint is bytes:
             n = 0 if self._edge() else r.randint(0, cfg.max_len)
             return bytes(r.randrange(256) for _ in range(n))
@@ -98,10 +103,47 @@ class Generator:
             return {self.value(k): self.value(v) for _ in range(n)}
         if np is not None and _is_ndarray(hint, origin):
             return self._array(_find_np_scalar(args))
-        raise TypeError(f"no generator for type hint {hint!r}; pass explicit inputs")
+        raise GenerationError(f"no generator for type hint {hint!r}; pass explicit inputs")
 
-    def _array(self, dtype: Any) -> Any:
-        n = 0 if self._edge() else self.rng.randint(1, self.cfg.max_len)
+    def sized(self, hint: Any, n: int) -> Any:
+        """Like :meth:`value`, but a size-dependent top-level value gets exactly ``n`` elements.
+
+        Nested containers keep their normal (small) random sizes. Non-sized hints
+        (``int``, ``float``...) are generated as usual.
+        """
+        if n < 0:
+            raise ValueError("size must be >= 0")
+        r = self.rng
+        origin, args = typing.get_origin(hint), typing.get_args(hint)
+        if origin is typing.Union or (sys.version_info >= (3, 10) and origin is types.UnionType):
+            sized = [a for a in args if is_sized_hint(a)]
+            return self.sized(sized[0], n) if sized else self.value(hint)
+        if hint is str:
+            return "".join(r.choice(_ALPHABET) for _ in range(n))
+        if hint is bytes:
+            return bytes(r.randrange(256) for _ in range(n))
+        if origin in (list, typing.List) or hint is list:
+            inner = args[0] if args else int
+            return [self.value(inner) for _ in range(n)]
+        if origin in (tuple, typing.Tuple) and len(args) == 2 and args[1] is Ellipsis:
+            return tuple(self.value(args[0]) for _ in range(n))
+        if origin in (dict, typing.Dict) or hint is dict:
+            k, v = args if args else (str, int)
+            out: dict = {}
+            attempts = 0
+            while len(out) < n:
+                attempts += 1
+                if attempts > 20 * n + 100:
+                    raise ValueError(f"cannot build a dict with {n} distinct keys of type {k!r}")
+                out[self.value(k)] = self.value(v)
+            return out
+        if np is not None and _is_ndarray(hint, origin):
+            return self._array(_find_np_scalar(args), n)
+        return self.value(hint)
+
+    def _array(self, dtype: Any, n: int | None = None) -> Any:
+        if n is None:
+            n = 0 if self._edge() else self.rng.randint(1, self.cfg.max_len)
         seed = self.rng.randrange(2**32)
         g = np.random.default_rng(seed)
         if np.issubdtype(dtype, np.integer):
@@ -135,8 +177,21 @@ def _find_np_scalar(args: tuple) -> Any:
     return np.float64
 
 
-def cases_from_signature(fn: Callable, n: int, seed: int = 0, config: GenConfig | None = None) -> Iterator[Case]:
-    """Yield ``n`` Cases for ``fn`` based on its parameter annotations."""
+def is_sized_hint(hint: Any) -> bool:
+    """True if values of this type have a length that :meth:`Generator.sized` controls."""
+    origin, args = typing.get_origin(hint), typing.get_args(hint)
+    if origin is typing.Union or (sys.version_info >= (3, 10) and origin is types.UnionType):
+        return any(is_sized_hint(a) for a in args)
+    if hint in (str, bytes, list, dict):
+        return True
+    if origin in (list, typing.List, dict, typing.Dict):
+        return True
+    if origin in (tuple, typing.Tuple) and len(args) == 2 and args[1] is Ellipsis:
+        return True
+    return np is not None and _is_ndarray(hint, origin)
+
+
+def _required_param_hints(fn: Callable) -> list[Any]:
     sig = inspect.signature(fn)
     try:
         hints = typing.get_type_hints(fn)
@@ -146,8 +201,24 @@ def cases_from_signature(fn: Callable, n: int, seed: int = 0, config: GenConfig 
               if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and p.default is p.empty]
     missing = [p.name for p in params if p.name not in hints]
     if missing:
-        raise TypeError(f"{getattr(fn, '__name__', fn)}: parameters without type hints: {missing}. "
+        raise GenerationError(f"{getattr(fn, '__name__', fn)}: parameters without type hints: {missing}. "
                         "Annotate them or pass `inputs=`.")
+    return [hints[p.name] for p in params]
+
+
+def cases_from_signature(fn: Callable, n: int, seed: int = 0, config: GenConfig | None = None) -> Iterator[Case]:
+    """Yield ``n`` Cases for ``fn`` based on its parameter annotations."""
+    hints = _required_param_hints(fn)
     gen = Generator(seed, config)
     for _ in range(n):
-        yield Case(tuple(gen.value(hints[p.name]) for p in params))
+        yield Case(tuple(gen.value(h) for h in hints))
+
+
+def case_for_size(fn: Callable, size: int, seed: int = 0, config: GenConfig | None = None) -> Case:
+    """One Case for ``fn`` in which every size-dependent argument has exactly ``size`` elements."""
+    hints = _required_param_hints(fn)
+    if not any(is_sized_hint(h) for h in hints):
+        raise GenerationError(f"{getattr(fn, '__name__', fn)}: no list/str/dict/array parameter to scale; "
+                        "pass `make_input=`.")
+    gen = Generator(seed, config)
+    return Case(tuple(gen.sized(h, size) if is_sized_hint(h) else gen.value(h) for h in hints))

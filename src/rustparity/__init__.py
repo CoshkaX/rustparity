@@ -1,12 +1,17 @@
 """rustparity: prove your Rust (PyO3) port behaves like the Python original, and measure the speedup."""
 
 from .compare import Difference, Tolerance, compare
-from .generate import Case, GenConfig, Generator, cases_from_signature
+from .generate import Case, GenConfig, GenerationError, Generator, case_for_size, cases_from_signature
 from .runner import Mismatch, Report, assert_parity, assert_same, check
+from .scaling import ScalePoint, ScalingReport, scale
+from .scan import ScanEntry, ScanReport, match_functions, scan
 from .shrink import shrink_case
+from .testing import parity_test, parity_tests
 
 __all__ = [
-    "Case", "Difference", "GenConfig", "Generator", "Mismatch", "Report", "Tolerance",
-    "assert_parity", "assert_same", "cases_from_signature", "check", "compare", "shrink_case",
+    "Case", "Difference", "GenConfig", "GenerationError", "Generator", "Mismatch", "Report",
+    "ScalePoint", "ScalingReport", "ScanEntry", "ScanReport", "Tolerance",
+    "assert_parity", "assert_same", "case_for_size", "cases_from_signature", "check", "compare",
+    "match_functions", "parity_test", "parity_tests", "scale", "scan", "shrink_case",
 ]
-__version__ = "0.3.0"
+__version__ = "0.4.0"
