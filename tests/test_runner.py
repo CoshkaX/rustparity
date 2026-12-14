@@ -237,7 +237,7 @@ def test_report_formats(tmp_path):
         return sum(abs(x) for x in xs)
     r = check(ref, impl, n=50)
     d = json.loads(r.to_json())
-    assert d["ok"] is False and d["failures"][0]["input"] == "([-1])"
+    assert d["ok"] is False and d["failures"][0]["input"] == "([-1],)"
     md = r.to_markdown()
     assert md.startswith("### ❌") and "| cases |" in md and "<details>" in md
     ok = check(ref, ref, n=20)

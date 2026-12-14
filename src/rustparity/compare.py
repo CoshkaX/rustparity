@@ -41,6 +41,14 @@ def _short(x: Any, limit: int = 200) -> str:
     return s if len(s) <= limit else s[: limit - 3] + "..."
 
 
+@dataclass(frozen=True)
+class _Frame:
+    """Normalized pandas / polars DataFrame: column names and one numpy array per column."""
+
+    columns: tuple
+    data: dict
+
+
 def _kind(x: Any) -> tuple[str, str]:
     t = type(x)
     return (t.__module__.split(".")[0], t.__name__)
@@ -50,14 +58,18 @@ def normalize(x: Any) -> Any:
     """Convert framework objects to numpy / plain Python, without importing frameworks."""
     mod, name = _kind(x)
     if mod == "torch" and name in ("Tensor", "Parameter"):
-        return x.detach().cpu().numpy()
+        t = x.detach().cpu()
+        try:
+            return t.numpy()
+        except TypeError:  # dtypes numpy has no equivalent for, e.g. bfloat16
+            return t.float().numpy()
     if mod == "cupy" and name == "ndarray":
         return x.get()
     if mod in ("jax", "jaxlib") or name == "ArrayImpl":
         return np.asarray(x)
     if mod in ("pandas", "polars") and name == "DataFrame":
-        return {"__frame__": True, "columns": [str(c) for c in x.columns],
-                "data": {str(c): np.asarray(x[c].to_numpy()) for c in x.columns}}
+        return _Frame(tuple(str(c) for c in x.columns),
+                      {str(c): np.asarray(x[c].to_numpy()) for c in x.columns})
     if mod in ("pandas", "polars") and name == "Series":
         return np.asarray(x.to_numpy())
     if np is not None and isinstance(x, np.generic):
@@ -80,15 +92,18 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
     if isinstance(e, numbers.Number) and isinstance(a, numbers.Number):
         return _compare_numbers(e, a, tol, path)
 
+    if isinstance(e, _Frame) or isinstance(a, _Frame):
+        if not (isinstance(e, _Frame) and isinstance(a, _Frame)):
+            return Difference(path, f"{type(e).__name__} vs {type(a).__name__}", e, a)
+        if e.columns != a.columns:
+            return Difference(path, "frame columns differ", list(e.columns), list(a.columns))
+        for c in e.columns:
+            d = _compare_arrays(e.data[c], a.data[c], tol, f"{path}[{c!r}]")
+            if d:
+                return d
+        return None
+
     if isinstance(e, dict) and isinstance(a, dict):
-        if e.get("__frame__") or a.get("__frame__"):
-            if e.get("columns") != a.get("columns"):
-                return Difference(path, "frame columns differ", e.get("columns"), a.get("columns"))
-            for c in e["columns"]:
-                d = _compare_arrays(e["data"][c], a["data"][c], tol, f"{path}[{c!r}]")
-                if d:
-                    return d
-            return None
         if set(e) != set(a):
             return Difference(path, "dict keys differ", sorted(map(repr, e)), sorted(map(repr, a)))
         for k in e:
@@ -109,7 +124,13 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
         return None
 
     if isinstance(e, (set, frozenset)) and isinstance(a, (set, frozenset)):
-        return None if e == a else Difference(path, "set mismatch", e, a)
+        if e == a:
+            return None
+        if tol.equal_nan:  # NaN != NaN, so {nan} == {nan} is False unless it is the same object
+            e_n, a_n = sum(map(_is_nan, e)), sum(map(_is_nan, a))
+            if e_n == a_n and {x for x in e if not _is_nan(x)} == {x for x in a if not _is_nan(x)}:
+                return None
+        return Difference(path, "set mismatch", e, a)
 
     try:
         equal = bool(e == a)
@@ -120,15 +141,26 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
     return None
 
 
+def _is_nan(x: Any) -> bool:
+    return isinstance(x, float) and math.isnan(x)
+
+
 def _compare_numbers(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
     if tol.strict_types and type(e) is not type(a):
         return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
     if isinstance(e, numbers.Integral) and isinstance(a, numbers.Integral):
         return None if e == a else Difference(path, "integer mismatch", e, a)
     if isinstance(e, complex) or isinstance(a, complex):
-        ok = abs(e - a) <= tol.atol + tol.rtol * abs(e)
-        return None if ok else Difference(path, "complex mismatch", e, a)
-    fe, fa = float(e), float(a)
+        ce, ca = complex(e), complex(a)
+        for part, xe, xa in (("real", ce.real, ca.real), ("imag", ce.imag, ca.imag)):
+            d = _compare_numbers(xe, xa, Tolerance(tol.rtol, tol.atol, tol.equal_nan), path)
+            if d is not None:
+                return Difference(path, f"complex mismatch ({part} part: {d.reason})", e, a)
+        return None
+    try:
+        fe, fa = float(e), float(a)
+    except OverflowError:  # e.g. an exact Python int beyond the float range vs a float
+        return Difference(path, "number too large to compare as float", e, a)
     if math.isnan(fe) or math.isnan(fa):
         if math.isnan(fe) and math.isnan(fa) and tol.equal_nan:
             return None
@@ -161,6 +193,14 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
         close = np.asarray(e == a)
         if close.shape != e.shape:  # elementwise comparison failed
             close = np.full(e.shape, bool(np.array_equal(e, a)))
+        if tol.equal_nan and e.dtype.kind in "mM" and a.dtype.kind in "mM":
+            close = close | (np.isnat(e) & np.isnat(a))
+    if not close.all() and (e.dtype.kind == "O" or a.dtype.kind == "O"):
+        # object arrays (e.g. pandas columns holding None / NaN / strings): compare the
+        # differing elements one by one with the normal rules
+        close = close.copy()
+        for idx in map(tuple, np.argwhere(~close)):
+            close[idx] = compare(e[idx], a[idx], tol) is None
     if close.all():
         return None
     bad = np.argwhere(~close)

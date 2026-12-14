@@ -31,7 +31,7 @@ Real output from [`examples/rust_example`](examples/rust_example):
 
 [FAIL] rp_example.mean vs reference.mean: 797/1000 cases match
   time over 797 cases: ref 0.172 ms, impl 0.444 ms -> 0.39x
-  - input ([])
+  - input ([],)
       raised_only_in_ref: ZeroDivisionError: division by zero
   (203 failing cases in total, 1 distinct shown)
 ```
@@ -66,7 +66,7 @@ Differences come with a path such as `$['scores'][3]` or `$[1, 2]`, so you can s
 
 ## Input generation
 
-When you don't pass `inputs=`, `rustparity` reads the reference function's type hints and generates `n` deterministic cases (set the seed with `seed=`). Edge cases are mixed in on purpose: `0`, `±1`, the integer range limits, empty containers, `inf`, `-inf`, `nan`, `-0.0`, and subnormal floats. Strings include Turkish characters, emoji, tabs, and newlines.
+When you don't pass `inputs=`, `rustparity` reads the reference function's type hints and generates `n` deterministic cases (set the seed with `seed=`). Required keyword-only parameters (`def f(x, *, k)`) are generated too and passed by keyword. Edge cases are mixed in on purpose: `0`, `±1`, the integer range limits, empty containers, `inf`, `-inf`, `nan`, `-0.0`, and subnormal floats. Strings include Turkish characters, emoji, tabs, and newlines.
 
 Supported hints: `int`, `float`, `bool`, `str`, `bytes`, `None`, `Optional`/`Union`, `Literal`, `list[T]`, `tuple[...]`, `dict[K, V]`, `set[T]`, `frozenset[T]`, dataclasses (built from their field types), `np.ndarray`, `npt.NDArray[np.int32]` (and other dtypes).
 
@@ -86,13 +86,15 @@ rustparity.check(ref, impl, inputs=[([1.0, 2.0],), Case(([3.0],), {"ddof": 1})])
 
 Inputs are deep-copied before each call, so an implementation that mutates its arguments can't affect the other one.
 
+If a run compares nothing, the report says so with a `WARNING`: for example when no cases ran, or when every case raised the same exception in both implementations (usually a sign that the inputs don't fit the function).
+
 ## Shrinking
 
 A failing input found among random cases is often long and noisy. rustparity automatically shrinks each reported failure to a smaller input that fails *the same way*: it drops list and set elements, moves numbers toward zero, removes dict keys, and simplifies dataclass fields.
 
 ```
 [FAIL] my_ext.total vs reference.total: 56/200 cases match
-  - input ([-1])  (shrunk from ([2147483647, 1416707424, -1549307622, 0, 1727289611, 987119867, 790204970, -...)
+  - input ([-1],)  (shrunk from ([2147483647, 1416707424, -1549307622, 0, 1727289611, 987119867, 790204970...)
       value: at $: integer mismatch
       expected: -1
       actual:   1

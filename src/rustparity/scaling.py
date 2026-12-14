@@ -265,11 +265,20 @@ def scale(
         except Exception as exc:  # noqa: BLE001
             point.error = f"impl raised {type(exc).__name__}: {exc}"
             continue
-        diff = compare(r_val, i_val, tol)
-        if diff is not None:
-            point.mismatch = str(diff)
-        point.ref_seconds = _per_call(ref, r_args, r_kw, min_time, repeat)
-        point.impl_seconds = _per_call(impl, i_args, i_kw, min_time, repeat)
+        try:
+            diff = compare(r_val, i_val, tol)
+        except Exception as exc:  # noqa: BLE001
+            point.mismatch = f"could not compare the results: {type(exc).__name__}: {exc}"
+        else:
+            if diff is not None:
+                point.mismatch = str(diff)
+        try:
+            point.ref_seconds = _per_call(ref, r_args, r_kw, min_time, repeat)
+            point.impl_seconds = _per_call(impl, i_args, i_kw, min_time, repeat)
+        except Exception as exc:  # noqa: BLE001 - e.g. the function mutates its input and fails on reuse
+            point.ref_seconds = point.impl_seconds = None
+            point.error = (f"raised {type(exc).__name__} while timing ({exc}); functions must not mutate "
+                           "their inputs, because scale() reuses them across timing loops")
     return report
 
 

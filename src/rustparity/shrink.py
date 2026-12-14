@@ -44,9 +44,14 @@ def candidates(v: Any) -> Iterator[Any]:
     elif isinstance(v, int):
         if v != 0:
             yield 0
-            if abs(v) > 2:
-                yield int(v / 2)
-            yield v - 1 if v > 0 else v + 1
+            sign, mag = (1, v) if v > 0 else (-1, -v)
+            if mag.bit_length() > 16:  # huge: halve the number of digits first
+                yield sign * (mag >> (mag.bit_length() // 2))
+            k = 1
+            while mag >> k:  # v - v/2, v - v/4, ..., v - 1: a binary search toward the boundary
+                yield v - sign * (mag >> k)
+                k += 1
+            yield v - sign
     elif isinstance(v, float):
         if v != 0.0 or math.copysign(1.0, v) < 0:
             yield 0.0
@@ -93,21 +98,33 @@ def candidates(v: Any) -> Iterator[Any]:
                     yield w
 
 
+def _same(a: Any, b: Any) -> bool:
+    """True if ``b`` is not actually simpler than ``a`` (avoids repr, which elides large arrays)."""
+    if np is not None and (isinstance(a, np.ndarray) or isinstance(b, np.ndarray)):
+        return (isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and a.shape == b.shape
+                and a.dtype == b.dtype and bool(np.array_equal(a, b, equal_nan=a.dtype.kind in "fc")))
+    return type(a) is type(b) and repr(a) == repr(b)
+
+
 def shrink_case(case: Case, still_fails: Callable[[Case], bool], max_steps: int = 500) -> Case:
-    """Greedily shrink positional args of ``case`` while ``still_fails`` holds."""
+    """Greedily shrink the positional and keyword arguments of ``case`` while ``still_fails`` holds."""
     best, steps = case, 0
     improved = True
     while improved:
         improved = False
-        for idx, arg in enumerate(best.args):
-            current = repr(arg)
-            for cand in candidates(arg):
-                if repr(cand) == current:
+        slots = [("arg", i) for i in range(len(best.args))] + [("kw", k) for k in best.kwargs]
+        for where, key in slots:
+            current = best.args[key] if where == "arg" else best.kwargs[key]
+            for cand in candidates(current):
+                if _same(current, cand):
                     continue
                 steps += 1
                 if steps > max_steps:
                     return best
-                trial = Case(best.args[:idx] + (cand,) + best.args[idx + 1:], best.kwargs)
+                if where == "arg":
+                    trial = Case(best.args[:key] + (cand,) + best.args[key + 1:], best.kwargs)
+                else:
+                    trial = Case(best.args, {**best.kwargs, key: cand})
                 if still_fails(trial):
                     best, improved = trial, True
                     break

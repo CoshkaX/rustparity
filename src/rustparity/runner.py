@@ -15,7 +15,7 @@ from .shrink import shrink_case
 @dataclass
 class Mismatch:
     case: Case
-    kind: str  # "value" | "exception" | "raised_only_in_ref" | "raised_only_in_impl"
+    kind: str  # "value" | "exception" | "raised_only_in_ref" | "raised_only_in_impl" | "compare_error"
     detail: str
     original: Case | None = None  # set when the input was shrunk
 
@@ -44,10 +44,23 @@ class Report:
     ref_seconds: float | None = None
     impl_seconds: float | None = None
     n_timed: int = 0
+    n_both_raised: int = 0  # cases where both raised the same kind of exception
+    notes: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return self.n_mismatches == 0
+
+    @property
+    def warnings(self) -> list[str]:
+        """Things that make a PASS less meaningful than it looks."""
+        out = []
+        if self.n_cases == 0:
+            out.append("no cases were run, so nothing was compared")
+        elif self.n_both_raised == self.n_cases:
+            out.append(f"every case raised an exception in both implementations, so no return values "
+                       f"were compared (check the inputs or type hints)")
+        return out + self.notes
 
     @property
     def speedup(self) -> float | None:
@@ -62,6 +75,10 @@ class Report:
         if self.speedup is not None:
             lines.append(f"  time over {self.n_timed} cases: ref {self.ref_seconds * 1e3:.3f} ms, "
                          f"impl {self.impl_seconds * 1e3:.3f} ms -> {self.speedup:.2f}x")
+        if self.n_both_raised and self.n_both_raised < self.n_cases:
+            lines.append(f"  ({self.n_both_raised} of these raised the same exception in both)")
+        for w in self.warnings:
+            lines.append(f"  WARNING: {w}")
         for m in self.mismatches:
             lines.append("  - " + str(m).replace("\n", "\n    "))
         if self.n_mismatches > len(self.mismatches):
@@ -80,6 +97,8 @@ class Report:
             "impl_seconds": self.impl_seconds,
             "speedup": self.speedup,
             "timed_cases": self.n_timed,
+            "both_raised": self.n_both_raised,
+            "warnings": self.warnings,
             "failures": [
                 {"input": repr(m.case), "kind": m.kind, "detail": m.detail,
                  "shrunk_from": repr(m.original) if m.original is not None else None}
@@ -102,6 +121,8 @@ class Report:
         else:
             times = "– | – | –"
         lines.append(f"| {self.n_cases} | {self.n_cases - self.n_mismatches} | {self.n_mismatches} | {times} |")
+        for w in self.warnings:
+            lines += ["", f"> ⚠️ {_md(w)}"]
         if self.mismatches:
             lines += ["", "<details><summary>Failing inputs</summary>", ""]
             for m in self.mismatches:
@@ -132,7 +153,10 @@ def _judge(ref: Callable, impl: Callable, case: Case, tol: Tolerance, exceptions
     r_ok, r_val = _call(ref, case)
     i_ok, i_val = _call(impl, case)
     if r_ok and i_ok:
-        diff: Difference | None = compare(r_val, i_val, tol)
+        try:
+            diff: Difference | None = compare(r_val, i_val, tol)
+        except Exception as exc:  # noqa: BLE001 - a result rustparity cannot compare is a finding, not a crash
+            return Mismatch(case, "compare_error", f"could not compare the results: {type(exc).__name__}: {exc}"), False
         return (Mismatch(case, "value", str(diff)) if diff else None), True
     if not r_ok and not i_ok:
         rt, it = type(r_val).__name__, type(i_val).__name__
@@ -216,6 +240,8 @@ def check(
         if mismatch is None:
             if both_ok:
                 ok_cases.append(case)
+            else:
+                report.n_both_raised += 1
             continue
         report.n_mismatches += 1
         if len(report.mismatches) >= max_reported or (repr(case), mismatch.kind) in seen:
@@ -237,9 +263,14 @@ def check(
         report.mismatches.append(mismatch)
 
     if bench and ok_cases:
-        report.ref_seconds = _time(ref, ok_cases, bench_repeat)
-        report.impl_seconds = _time(impl, ok_cases, bench_repeat)
-        report.n_timed = len(ok_cases)
+        try:
+            ref_s = _time(ref, ok_cases, bench_repeat)
+            impl_s = _time(impl, ok_cases, bench_repeat)
+        except Exception as exc:  # noqa: BLE001 - e.g. a function that fails only sometimes
+            report.notes.append(f"benchmark skipped: a call raised {type(exc).__name__} during timing "
+                                f"({exc}); the function may not be deterministic")
+        else:
+            report.ref_seconds, report.impl_seconds, report.n_timed = ref_s, impl_s, len(ok_cases)
     return report
 
 

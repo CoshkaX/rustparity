@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.2 (bug fixes)
+- **Fixed a false PASS:** required keyword-only parameters (`def f(x, *, k)`) were never generated, so both sides raised `TypeError` and the check passed without comparing anything. They are now generated, passed as keyword arguments, and shrunk.
+- Reports now warn when nothing was compared: no cases, or every case raised an exception in both implementations (`Report.warnings`, also in Markdown and JSON).
+- No more crashes: comparing a huge Python int with a float, shrinking huge ints, a function that raises during benchmarking, and results that can't be converted (e.g. bfloat16 tensors) are now reported instead of raising.
+- No more false FAILs with `equal_nan=True`: NaN inside sets, NaN in complex numbers, `NaT` in datetime arrays, and `None`/NaN in object arrays (e.g. pandas string columns).
+- A user dict containing a `"__frame__"` key is no longer mistaken for a DataFrame.
+- Integer shrinking uses a binary search, so failing inputs shrink to the exact boundary (e.g. `k=100`, not `k=110`).
+- Single-argument inputs are shown as tuples, `([1],)` instead of `([1])`.
+- A reference file whose name matches an already imported module (e.g. `json.py`) is rejected with a clear error instead of replacing that module.
+- `scale` reports functions that mutate their inputs instead of crashing, and generates keyword-only parameters.
+- `GenConfig.int_range` outside an integer array dtype raises a clear `GenerationError`.
+
 ## 0.4.1
 - Generate inputs for `set[T]` / `frozenset[T]` (and `typing.Set` / `typing.FrozenSet`) type hints. Thanks @Aaditya1305 (#6).
 - Generate dataclass inputs from their field types. Thanks @Aaditya1305 (#7).

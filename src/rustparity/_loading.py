@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import Callable
 
 
+_LOADED_FROM_FILES: set[str] = set()  # module names this process loaded from .py paths
+
+
 def load_module(target: str | types.ModuleType) -> types.ModuleType:
     if isinstance(target, types.ModuleType):
         return target
@@ -17,11 +20,17 @@ def load_module(target: str | types.ModuleType) -> types.ModuleType:
         path = Path(target).resolve()
         if not path.is_file():
             raise FileNotFoundError(f"no such file: {path}")
+        existing = sys.modules.get(path.stem)
+        if existing is not None and path.stem not in _LOADED_FROM_FILES:
+            # never replace a real module (e.g. a reference file called json.py would break json)
+            raise ImportError(f"{path.name}: a module named {path.stem!r} is already imported "
+                              f"(for example from the standard library); rename the file")
         spec = importlib.util.spec_from_file_location(path.stem, path)
         if spec is None or spec.loader is None:
             raise ImportError(f"cannot load {path}")
         module = importlib.util.module_from_spec(spec)
         sys.modules[path.stem] = module
+        _LOADED_FROM_FILES.add(path.stem)
         spec.loader.exec_module(module)
         return module
     return importlib.import_module(target)

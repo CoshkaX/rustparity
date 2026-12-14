@@ -34,6 +34,8 @@ class Case:
 
     def __repr__(self) -> str:
         parts = [repr(a) for a in self.args] + [f"{k}={v!r}" for k, v in self.kwargs.items()]
+        if len(parts) == 1 and self.args:
+            return f"({parts[0]},)"  # like a 1-tuple, so ([1],) is not read as a list
         return f"({', '.join(parts)})"
 
 
@@ -174,6 +176,8 @@ class Generator:
         if np.issubdtype(dtype, np.integer):
             info = np.iinfo(dtype)
             lo, hi = max(info.min, self.cfg.int_range[0]), min(info.max, self.cfg.int_range[1])
+            if lo > hi:
+                raise GenerationError(f"int_range {self.cfg.int_range} does not overlap the range of {np.dtype(dtype)}")
             return g.integers(lo, hi, size=n, endpoint=True, dtype=dtype)
         if np.issubdtype(dtype, np.bool_):
             return g.random(n) < 0.5
@@ -216,34 +220,41 @@ def is_sized_hint(hint: Any) -> bool:
     return np is not None and _is_ndarray(hint, origin)
 
 
-def _required_param_hints(fn: Callable) -> list[Any]:
+def _required_param_hints(fn: Callable) -> tuple[list[Any], dict[str, Any]]:
+    """Type hints of the required parameters: (positional, keyword-only by name)."""
     sig = inspect.signature(fn)
     try:
         hints = typing.get_type_hints(fn)
     except Exception:  # noqa: BLE001
         hints = {}
     params = [p for p in sig.parameters.values()
-              if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and p.default is p.empty]
+              if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty]
     missing = [p.name for p in params if p.name not in hints]
     if missing:
         raise GenerationError(f"{getattr(fn, '__name__', fn)}: parameters without type hints: {missing}. "
-                        "Annotate them or pass `inputs=`.")
-    return [hints[p.name] for p in params]
+                              "Annotate them or pass `inputs=`.")
+    positional = [hints[p.name] for p in params if p.kind != p.KEYWORD_ONLY]
+    keyword = {p.name: hints[p.name] for p in params if p.kind == p.KEYWORD_ONLY}
+    return positional, keyword
 
 
 def cases_from_signature(fn: Callable, n: int, seed: int = 0, config: GenConfig | None = None) -> Iterator[Case]:
-    """Yield ``n`` Cases for ``fn`` based on its parameter annotations."""
-    hints = _required_param_hints(fn)
+    """Yield ``n`` Cases for ``fn`` based on its parameter annotations (keyword-only ones included)."""
+    positional, keyword = _required_param_hints(fn)
     gen = Generator(seed, config)
     for _ in range(n):
-        yield Case(tuple(gen.value(h) for h in hints))
+        yield Case(tuple(gen.value(h) for h in positional), {k: gen.value(h) for k, h in keyword.items()})
 
 
 def case_for_size(fn: Callable, size: int, seed: int = 0, config: GenConfig | None = None) -> Case:
     """One Case for ``fn`` in which every size-dependent argument has exactly ``size`` elements."""
-    hints = _required_param_hints(fn)
-    if not any(is_sized_hint(h) for h in hints):
+    positional, keyword = _required_param_hints(fn)
+    if not any(is_sized_hint(h) for h in [*positional, *keyword.values()]):
         raise GenerationError(f"{getattr(fn, '__name__', fn)}: no list/str/dict/array parameter to scale; "
-                        "pass `make_input=`.")
+                              "pass `make_input=`.")
     gen = Generator(seed, config)
-    return Case(tuple(gen.sized(h, size) if is_sized_hint(h) else gen.value(h) for h in hints))
+
+    def make(h: Any) -> Any:
+        return gen.sized(h, size) if is_sized_hint(h) else gen.value(h)
+
+    return Case(tuple(make(h) for h in positional), {k: make(h) for k, h in keyword.items()})
