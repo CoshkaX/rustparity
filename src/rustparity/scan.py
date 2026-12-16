@@ -103,11 +103,22 @@ class ScanReport:
             lines.append(f"  {e.name:<24} {e.status:<8} {r.n_cases:>7} {r.n_mismatches:>9} {sp:>9}")
         if self.missing_in_impl:
             lines.append(f"  not in implementation: {', '.join(self.missing_in_impl)}")
+        if self._thread_summary():
+            lines.append("  " + self._thread_summary())
         for e in self.entries:
             if e.status == "fail":
                 lines.append("")
                 lines.append("  " + str(e.report).replace("\n", "\n  "))
         return "\n".join(lines)
+
+    def _thread_summary(self) -> str | None:
+        checked = [e.report for e in self.entries if e.report is not None and e.report.threads]
+        if not checked:
+            return None
+        calls = sum(r.thread_calls for r in checked)
+        failures = sum(r.thread_failures for r in checked)
+        return (f"thread check: {len(checked)} functions, {checked[0].threads} threads, "
+                f"{calls} concurrent calls, {failures} failures")
 
     def to_dict(self) -> dict:
         return {
@@ -136,6 +147,8 @@ class ScanReport:
             lines.append(f"| `{e.name}` | {icons[e.status]} | {r.n_cases} | {r.n_mismatches} | {sp} |")
         if self.missing_in_impl:
             lines += ["", "Not in implementation: " + ", ".join(f"`{n}`" for n in self.missing_in_impl)]
+        if self._thread_summary():
+            lines += ["", f"🧵 {self._thread_summary()}"]
         for e in self.entries:
             if e.status == "fail" and e.report is not None:
                 lines += ["", e.report.to_markdown()]

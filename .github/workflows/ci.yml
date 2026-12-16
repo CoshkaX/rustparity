@@ -14,6 +14,17 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
       - run: pytest -q
+  free-threaded:
+    # Python without the GIL: the thread check can catch real races here
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14t"
+      - run: python -c "import sys; assert not sys._is_gil_enabled()"
+      - run: pip install -e . pytest
+      - run: pytest -q
   rust-example:
     runs-on: ubuntu-latest
     steps:
@@ -31,8 +42,8 @@ jobs:
       - name: Parity gate (adds a table to the job summary)
         run: rustparity reference.py:softmax rp_example:softmax -n 500 --rtol 1e-9 --atol 1e-12 --no-special-floats
         working-directory: examples/rust_example
-      - name: Scan the whole module (mean is broken on purpose, so it is excluded)
-        run: rustparity scan reference.py rp_example --exclude mean -n 300 --rtol 1e-9 --atol 1e-12 --no-special-floats
+      - name: Scan the whole module, also from 8 threads at once (mean is broken on purpose, so it is excluded)
+        run: rustparity scan reference.py rp_example --exclude mean -n 300 --rtol 1e-9 --atol 1e-12 --no-special-floats --threads 8
         working-directory: examples/rust_example
       - name: Scaling benchmark
         run: rustparity scale reference.py:softmax rp_example:softmax --rtol 1e-9 --atol 1e-12 --svg scaling.svg

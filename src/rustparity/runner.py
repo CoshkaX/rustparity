@@ -3,7 +3,15 @@
 from __future__ import annotations
 
 import copy
+import inspect
+import json
+import platform
+import re
+import sys
+import threading
 import time
+from datetime import datetime
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
@@ -15,7 +23,9 @@ from .shrink import shrink_case
 @dataclass
 class Mismatch:
     case: Case
-    kind: str  # "value" | "exception" | "raised_only_in_ref" | "raised_only_in_impl" | "compare_error"
+    # "value" | "exception" | "raised_only_in_ref" | "raised_only_in_impl" | "compare_error"
+    # | "mutation" (an argument was changed in place differently) | "thread" (wrong under concurrency)
+    kind: str
     detail: str
     original: Case | None = None  # set when the input was shrunk
 
@@ -46,10 +56,23 @@ class Report:
     n_timed: int = 0
     n_both_raised: int = 0  # cases where both raised the same kind of exception
     notes: list[str] = field(default_factory=list)
+    threads: int = 0  # threads used by the concurrency check (0 = not run)
+    thread_calls: int = 0
+    thread_failures: int = 0  # failed concurrent calls (+1 if threads did not finish)
+    thread_mismatches: list[Mismatch] = field(default_factory=list)
+    gil_enabled: bool | None = None
+    log_path: str | None = None
 
     @property
     def ok(self) -> bool:
-        return self.n_mismatches == 0
+        return self.n_mismatches == 0 and self.thread_failures == 0
+
+    def _thread_line(self) -> str | None:
+        if not self.threads:
+            return None
+        gil = {True: "GIL enabled", False: "GIL disabled", None: "GIL unknown"}[self.gil_enabled]
+        return (f"threads: {self.threads} threads, {self.thread_calls} concurrent calls, "
+                f"{self.thread_failures} failures ({gil})")
 
     @property
     def warnings(self) -> list[str]:
@@ -58,8 +81,8 @@ class Report:
         if self.n_cases == 0:
             out.append("no cases were run, so nothing was compared")
         elif self.n_both_raised == self.n_cases:
-            out.append(f"every case raised an exception in both implementations, so no return values "
-                       f"were compared (check the inputs or type hints)")
+            out.append("every case raised an exception in both implementations, so no return values "
+                       "were compared (check the inputs or type hints)")
         return out + self.notes
 
     @property
@@ -77,12 +100,21 @@ class Report:
                          f"impl {self.impl_seconds * 1e3:.3f} ms -> {self.speedup:.2f}x")
         if self.n_both_raised and self.n_both_raised < self.n_cases:
             lines.append(f"  ({self.n_both_raised} of these raised the same exception in both)")
+        if self._thread_line():
+            lines.append("  " + self._thread_line())
+            if self.gil_enabled:
+                lines.append("  (with the GIL on, threads rarely run at the same moment; for a stronger test "
+                             "use a free-threaded Python such as python3.14t)")
         for w in self.warnings:
             lines.append(f"  WARNING: {w}")
         for m in self.mismatches:
             lines.append("  - " + str(m).replace("\n", "\n    "))
         if self.n_mismatches > len(self.mismatches):
             lines.append(f"  ({self.n_mismatches} failing cases in total, {len(self.mismatches)} distinct shown)")
+        for m in self.thread_mismatches:
+            lines.append("  - " + str(m).replace("\n", "\n    "))
+        if self.log_path:
+            lines.append(f"  log: {self.log_path}")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -99,11 +131,13 @@ class Report:
             "timed_cases": self.n_timed,
             "both_raised": self.n_both_raised,
             "warnings": self.warnings,
-            "failures": [
-                {"input": repr(m.case), "kind": m.kind, "detail": m.detail,
-                 "shrunk_from": repr(m.original) if m.original is not None else None}
-                for m in self.mismatches
-            ],
+            "failures": [_failure_dict(m) for m in self.mismatches],
+            "threads": None if not self.threads else {
+                "threads": self.threads, "calls": self.thread_calls, "failures": self.thread_failures,
+                "gil_enabled": self.gil_enabled,
+                "failing_inputs": [_failure_dict(m) for m in self.thread_mismatches],
+            },
+            "log": self.log_path,
         }
 
     def to_json(self, indent: int | None = 2) -> str:
@@ -121,11 +155,14 @@ class Report:
         else:
             times = "– | – | –"
         lines.append(f"| {self.n_cases} | {self.n_cases - self.n_mismatches} | {self.n_mismatches} | {times} |")
+        if self._thread_line():
+            lines += ["", f"🧵 {self._thread_line()}"]
         for w in self.warnings:
             lines += ["", f"> ⚠️ {_md(w)}"]
-        if self.mismatches:
+        shown = self.mismatches + self.thread_mismatches
+        if shown:
             lines += ["", "<details><summary>Failing inputs</summary>", ""]
-            for m in self.mismatches:
+            for m in shown:
                 lines.append(f"- `{_md(repr(m.case))}` → **{m.kind}**")
                 if m.original is not None:
                     lines.append(f"  - shrunk from `{_md(_trim(repr(m.original)))}`")
@@ -141,6 +178,11 @@ class Report:
             raise AssertionError(str(self))
 
 
+def _failure_dict(m: Mismatch) -> dict:
+    return {"input": repr(m.case), "kind": m.kind, "detail": m.detail,
+            "shrunk_from": repr(m.original) if m.original is not None else None}
+
+
 class _NoMismatch:
     kind = None
 
@@ -148,16 +190,23 @@ class _NoMismatch:
 _NONE = _NoMismatch()
 
 
-def _judge(ref: Callable, impl: Callable, case: Case, tol: Tolerance, exceptions: str) -> tuple[Mismatch | None, bool]:
+def _judge(ref: Callable, impl: Callable, case: Case, tol: Tolerance, exceptions: str,
+           mutation: bool = True) -> tuple[Mismatch | None, bool]:
     """Run both implementations on one case. Returns (mismatch or None, both returned normally)."""
-    r_ok, r_val = _call(ref, case)
-    i_ok, i_val = _call(impl, case)
+    r_ok, r_val, r_args, r_kw = _call(ref, case)
+    i_ok, i_val, i_args, i_kw = _call(impl, case)
     if r_ok and i_ok:
         try:
             diff: Difference | None = compare(r_val, i_val, tol)
         except Exception as exc:  # noqa: BLE001 - a result rustparity cannot compare is a finding, not a crash
             return Mismatch(case, "compare_error", f"could not compare the results: {type(exc).__name__}: {exc}"), False
-        return (Mismatch(case, "value", str(diff)) if diff else None), True
+        if diff:
+            return Mismatch(case, "value", str(diff)), True
+        if mutation:
+            detail = _mutation(ref, case, (r_args, r_kw), (i_args, i_kw), tol)
+            if detail:
+                return Mismatch(case, "mutation", detail), False
+        return None, True
     if not r_ok and not i_ok:
         rt, it = type(r_val).__name__, type(i_val).__name__
         if exceptions == "type" and rt != it:
@@ -178,12 +227,55 @@ def _to_case(item: Any) -> Case:
     return Case((item,))
 
 
-def _call(fn: Callable, case: Case) -> tuple[bool, Any]:
+def _call(fn: Callable, case: Case) -> tuple[bool, Any, tuple, dict]:
+    """Call ``fn`` on a deep copy of the inputs. Returns (returned normally, value or exception,
+    the copied args and kwargs as they are after the call)."""
     # Deep-copy inputs so an implementation that mutates them cannot affect the other.
+    args, kwargs = copy.deepcopy(case.args), copy.deepcopy(case.kwargs)
     try:
-        return True, fn(*copy.deepcopy(case.args), **copy.deepcopy(case.kwargs))
+        return True, fn(*args, **kwargs), args, kwargs
     except Exception as exc:  # noqa: BLE001
-        return False, exc
+        return False, exc, args, kwargs
+
+
+def _same(a: Any, b: Any, tol: Tolerance) -> bool | None:
+    """True/False if equal within tolerance, None if the values cannot be compared."""
+    try:
+        return compare(a, b, tol) is None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _arg_label(fn: Callable, index: int) -> str:
+    try:
+        params = [p for p in inspect.signature(fn).parameters.values()
+                  if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+        return f"argument {params[index].name!r}"
+    except (TypeError, ValueError, IndexError):
+        return f"argument {index + 1}"
+
+
+def _mutation(ref: Callable, case: Case, ref_after: tuple[tuple, dict], impl_after: tuple[tuple, dict],
+              tol: Tolerance) -> str | None:
+    """Describe the first argument that one side changed in place differently from the other."""
+    (r_args, r_kw), (i_args, i_kw) = ref_after, impl_after
+    items = [(i, case.args[i], r_args[i], i_args[i]) for i in range(len(case.args))]
+    items += [(k, case.kwargs[k], r_kw[k], i_kw[k]) for k in case.kwargs]
+    for key, before, r_after, i_after in items:
+        if _same(r_after, i_after, tol) is not False:
+            continue  # same state on both sides (or not comparable)
+        if not _same(before, copy.deepcopy(before), tol):
+            continue  # this type cannot be compared reliably, so a difference means nothing
+        label = _arg_label(ref, key) if isinstance(key, int) else f"argument {key!r}"
+        r_changed = _same(before, r_after, tol) is False
+        i_changed = _same(before, i_after, tol) is False
+        states = f"(after the call: ref has {_trim(repr(r_after))}, impl has {_trim(repr(i_after))})"
+        if r_changed and not i_changed:
+            return f"ref changed {label} in place, impl left it unchanged {states}"
+        if i_changed and not r_changed:
+            return f"impl changed {label} in place, ref left it unchanged {states}"
+        return f"both changed {label} in place, but differently {states}"
+    return None
 
 
 def _name(fn: Callable) -> str:
@@ -213,6 +305,10 @@ def check(
     bench_repeat: int = 5,
     max_reported: int = 5,
     shrink: bool = True,
+    check_mutation: bool = True,
+    threads: int = 0,
+    thread_timeout: float = 60.0,
+    log_dir: str | Path | None = None,
 ) -> Report:
     """Compare ``impl`` against the reference ``ref``.
 
@@ -222,9 +318,18 @@ def check(
     exceptions: "type" (same exception class name), "any" (both raise), or
         "message" (same class name and message).
     shrink: reduce each reported failing input to a smaller one that fails the same way.
+    check_mutation: also fail when one side changes an argument in place and the other
+        does not (or changes it differently).
+    threads: if 2 or more, call ``impl`` from that many threads at once on the passing
+        cases and check that every result is still the same as a single-threaded call.
+    thread_timeout: seconds to wait for the threads before reporting a possible deadlock.
+    log_dir: if the check fails, write a JSON log of the failures to this folder, named
+        by date and time (e.g. ``2026-12-17_14-03-05_mymod.mean.json``).
     """
     if exceptions not in ("type", "any", "message"):
         raise ValueError("exceptions must be 'type', 'any' or 'message'")
+    if threads < 0 or threads == 1:
+        raise ValueError("threads must be 0 (off) or at least 2")
     tol = Tolerance(rtol, atol, equal_nan, strict_types)
     cases = [_to_case(x) for x in inputs] if inputs is not None else list(
         cases_from_signature(ref, n, seed, gen_config))
@@ -236,7 +341,7 @@ def check(
 
     for case in cases:
         report.n_cases += 1
-        mismatch, both_ok = _judge(ref, impl, case, tol, exceptions)
+        mismatch, both_ok = _judge(ref, impl, case, tol, exceptions, check_mutation)
         if mismatch is None:
             if both_ok:
                 ok_cases.append(case)
@@ -247,16 +352,19 @@ def check(
         if len(report.mismatches) >= max_reported or (repr(case), mismatch.kind) in seen:
             continue
         seen.add((repr(case), mismatch.kind))
+        if shrink and shrink_budget <= 0 and any(m.kind == mismatch.kind for m in report.mismatches):
+            continue  # out of shrink budget: don't add long unshrunk inputs of a kind already shown
         if shrink and shrink_budget > 0:
             shrink_budget -= 1
             kind = mismatch.kind
-            small = shrink_case(case, lambda c: (_judge(ref, impl, c, tol, exceptions)[0] or _NONE).kind == kind)
+            small = shrink_case(case, lambda c: (_judge(ref, impl, c, tol, exceptions, check_mutation)[0]
+                                                 or _NONE).kind == kind)
             if repr(small) != repr(case):
                 key = (repr(small), kind)
                 if key in seen:
                     continue
                 seen.add(key)
-                shrunk = _judge(ref, impl, small, tol, exceptions)[0]
+                shrunk = _judge(ref, impl, small, tol, exceptions, check_mutation)[0]
                 if shrunk is not None:
                     shrunk.original = case
                     mismatch = shrunk
@@ -271,7 +379,118 @@ def check(
                                 f"({exc}); the function may not be deterministic")
         else:
             report.ref_seconds, report.impl_seconds, report.n_timed = ref_s, impl_s, len(ok_cases)
+
+    if threads:
+        if ok_cases:
+            _thread_check(impl, ok_cases, threads, tol, thread_timeout, max_reported, report)
+        else:
+            report.notes.append("thread check skipped: no case returned the same value in both implementations")
+
+    if log_dir is not None and not report.ok:
+        settings = {"n": n if inputs is None else None, "seed": seed if inputs is None else None,
+                    "inputs_given": inputs is not None, "rtol": rtol, "atol": atol, "equal_nan": equal_nan,
+                    "strict_types": strict_types, "exceptions": exceptions, "check_mutation": check_mutation,
+                    "threads": threads}
+        try:
+            report.log_path = str(_write_log(report, Path(log_dir), settings))
+        except OSError as exc:
+            report.notes.append(f"could not write the log to {log_dir}: {exc}")
     return report
+
+
+def _gil_enabled() -> bool | None:
+    probe = getattr(sys, "_is_gil_enabled", None)  # Python 3.13+
+    return bool(probe()) if probe is not None else True
+
+
+def _thread_check(impl: Callable, cases: list[Case], threads: int, tol: Tolerance, timeout: float,
+                  max_reported: int, report: Report) -> None:
+    """Call ``impl`` from ``threads`` threads at once and compare each result with a single-threaded call."""
+    expected = []
+    for case in cases:
+        ok, val, _, _ = _call(impl, case)
+        if ok:
+            expected.append((case, val))
+    if not expected:
+        report.notes.append("thread check skipped: the implementation raised on every case when called again")
+        return
+    passes = max(1, -(-200 // len(expected)))  # at least ~200 calls per thread
+    work = []  # inputs are copied before the threads start, so copying does not hide races
+    for k in range(threads):
+        start = k * len(expected) // threads
+        order = (expected[start:] + expected[:start]) * passes
+        work.append([(c, val, copy.deepcopy(c.args), copy.deepcopy(c.kwargs)) for c, val in order])
+    failures: list[list[tuple[Case, str]]] = [[] for _ in range(threads)]
+    finished = [False] * threads
+    barrier = threading.Barrier(threads)
+
+    def run(k: int) -> None:
+        try:
+            barrier.wait(timeout)
+        except threading.BrokenBarrierError:
+            return
+        for case, want, args, kwargs in work[k]:
+            try:
+                got = impl(*args, **kwargs)
+            except Exception as exc:  # noqa: BLE001
+                failures[k].append((case, f"raised {type(exc).__name__}: {exc} when called from {threads} "
+                                          f"threads at once (it returned normally when called alone)"))
+                continue
+            try:
+                diff = compare(want, got, tol)
+            except Exception as exc:  # noqa: BLE001
+                diff = f"could not compare the results: {type(exc).__name__}: {exc}"
+            if diff:
+                failures[k].append((case, f"result changed when called from {threads} threads at once: {diff}"))
+        finished[k] = True
+
+    # Daemon threads: a deadlocked implementation must not stop Python from exiting.
+    pool = [threading.Thread(target=run, args=(k,), daemon=True, name=f"rustparity-{k}") for k in range(threads)]
+    deadline = time.monotonic() + timeout
+    for t in pool:
+        t.start()
+    for t in pool:
+        t.join(max(0.0, deadline - time.monotonic()))
+
+    report.threads = threads
+    report.gil_enabled = _gil_enabled()
+    report.thread_calls = sum(len(w) for w in work)
+    found = [f for per_thread in failures for f in list(per_thread)]
+    report.thread_failures = len(found)
+    stuck = finished.count(False)
+    if stuck:
+        report.thread_failures += 1
+        report.notes.append(f"{stuck} of {threads} threads did not finish within {timeout:g} s; the "
+                            f"implementation may deadlock when called from several threads")
+    seen: set[str] = set()
+    for case, detail in found:
+        if len(report.thread_mismatches) >= max_reported:
+            break
+        if repr(case) not in seen:
+            seen.add(repr(case))
+            report.thread_mismatches.append(Mismatch(case, "thread", detail))
+
+
+def _write_log(report: Report, folder: Path, settings: dict) -> Path:
+    """Write the failures as JSON to ``folder/<date>_<time>_<impl>.json``; never overwrites."""
+    from . import __version__
+
+    folder.mkdir(parents=True, exist_ok=True)
+    now = datetime.now().astimezone()
+    stem = f"{now:%Y-%m-%d_%H-%M-%S}_{re.sub(r'[^A-Za-z0-9._-]+', '_', report.impl_name)[:80]}"
+    data = {"time": now.isoformat(timespec="seconds"), "rustparity": __version__,
+            "python": platform.python_version(), "platform": platform.platform(),
+            "settings": settings, **report.to_dict()}
+    text = json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n"
+    for i in range(1, 1000):
+        path = folder / (f"{stem}.json" if i == 1 else f"{stem}_{i}.json")
+        try:
+            with open(path, "x", encoding="utf-8") as fh:  # "x": fail instead of overwriting
+                fh.write(text)
+            return path
+        except FileExistsError:
+            continue
+    raise OSError(f"too many logs named {stem}*.json in {folder}")
 
 
 def _time(fn: Callable, cases: list[Case], repeat: int) -> float:
@@ -295,7 +514,7 @@ def assert_parity(ref: Callable, impl: Callable, inputs: Iterable[Any] | None = 
 
 
 def assert_same(ref: Callable, impl: Callable, *args: Any, tolerance: Tolerance | None = None,
-                exceptions: str = "type", **kwargs: Any) -> None:
+                exceptions: str = "type", check_mutation: bool = True, **kwargs: Any) -> None:
     """Check one call. Designed for Hypothesis, which then generates and shrinks inputs::
 
         @given(st.lists(st.floats(allow_nan=False)))
@@ -304,6 +523,6 @@ def assert_same(ref: Callable, impl: Callable, *args: Any, tolerance: Tolerance 
     """
     if exceptions not in ("type", "any", "message"):
         raise ValueError("exceptions must be 'type', 'any' or 'message'")
-    mismatch, _ = _judge(ref, impl, Case(args, kwargs), tolerance or Tolerance(), exceptions)
+    mismatch, _ = _judge(ref, impl, Case(args, kwargs), tolerance or Tolerance(), exceptions, check_mutation)
     if mismatch is not None:
         raise AssertionError(str(mismatch))

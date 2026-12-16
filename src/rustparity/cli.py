@@ -46,6 +46,11 @@ def _check_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-special-floats", action="store_true", help="do not generate inf/nan/-0.0")
     p.add_argument("--no-bench", action="store_true")
     p.add_argument("--no-shrink", action="store_true", help="report failing inputs as found, without shrinking")
+    p.add_argument("--no-mutation-check", action="store_true",
+                   help="do not fail when an argument is changed in place differently")
+    p.add_argument("--threads", type=int, default=0, metavar="N",
+                   help="also call the implementation from N threads at once (N >= 2)")
+    p.add_argument("--log-dir", metavar="DIR", help="on failure, write a JSON log named by date and time to DIR")
 
 
 def _parser(command: str) -> argparse.ArgumentParser:
@@ -129,7 +134,8 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
 
     opts = dict(n=args.n, seed=args.seed, exceptions=args.exceptions,
                 gen_config=GenConfig(special_floats=not args.no_special_floats),
-                bench=not args.no_bench, shrink=not args.no_shrink, **tol)
+                bench=not args.no_bench, shrink=not args.no_shrink,
+                check_mutation=not args.no_mutation_check, threads=args.threads, log_dir=args.log_dir, **tol)
     if command == "scan":
         from .scan import scan
         report = scan(args.ref, args.impl, only=_names(args.only), exclude=_names(args.exclude) or (), **opts)

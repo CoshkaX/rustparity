@@ -84,7 +84,7 @@ from rustparity import Case
 rustparity.check(ref, impl, inputs=[([1.0, 2.0],), Case(([3.0],), {"ddof": 1})])
 ```
 
-Inputs are deep-copied before each call, so an implementation that mutates its arguments can't affect the other one.
+Inputs are deep-copied before each call, so an implementation that mutates its arguments can't affect the other one. Changing an argument in place is still compared, though: see [In-place changes](#in-place-changes).
 
 If a run compares nothing, the report says so with a `WARNING`: for example when no cases ran, or when every case raised the same exception in both implementations (usually a sign that the inputs don't fit the function).
 
@@ -101,6 +101,45 @@ A failing input found among random cases is often long and noisy. rustparity aut
 ```
 
 Pass `shrink=False` to turn this off.
+
+## In-place changes
+
+A Python function that sorts or edits a list in place, ported to Rust with a `Vec<T>` argument, returns the same value but no longer changes the caller's list, because PyO3 gives Rust a copy. Code that relied on the in-place change breaks silently. rustparity compares every argument after the call and reports it:
+
+```
+[FAIL] my_ext.normalize vs reference.normalize: 53/200 cases match
+  - input ([0, -1],)  (shrunk from ([2147483647, 1416707424, -1549307622, 0, 1727289611, 987119867, 790204970, -...)
+      mutation: ref changed argument 'xs' in place, impl left it unchanged (after the call: ref has [-1, 0], impl has [0, -1])
+```
+
+It also catches the opposite case (the Rust side writes into a numpy array that Python left alone) and both sides changing an argument differently. Arguments that can't be compared reliably, such as objects without `__eq__`, are skipped. Turn it off with `check_mutation=False` or `--no-mutation-check`.
+
+## Thread safety
+
+```python
+rustparity.check(reference.softmax, rp_example.softmax, threads=8)
+```
+
+With `threads=N`, after the normal comparison rustparity calls the implementation from N threads at once on the cases that passed, and checks that every result is still the same as a single-threaded call. It catches shared state such as a global buffer or cache, exceptions that only happen under concurrency, and deadlocks (threads that don't finish within `thread_timeout`, 60 s by default):
+
+```
+[FAIL] my_ext.scale vs reference.scale: 200/200 cases match
+  threads: 8 threads, 1600 concurrent calls, 1447 failures (GIL enabled)
+  - input ([1e-308, 567597.1780695452, -46806.09169528843, ...],)
+      thread: result changed when called from 8 threads at once: at $: length 13 vs 0
+```
+
+(Here `scale` keeps its work in a module-level list, so the threads overwrite each other's data. Every single-threaded case passed.)
+
+The report says whether the GIL was on. With the GIL on, threads rarely run at the same moment, so for a real test run it on a free-threaded Python (`python3.14t`). A PyO3 module only runs without the GIL if it declares that it supports it; otherwise Python turns the GIL back on when the module is imported, and the report will show "GIL enabled".
+
+## Failure logs
+
+```python
+rustparity.check(ref, impl, log_dir="parity-logs")
+```
+
+When a check fails, rustparity writes a JSON file named by date and time, for example `parity-logs/2026-12-17_14-03-05_my_ext.mean.json`. It holds the failing inputs, the differences, the settings (seed, `n`, tolerances) and the Python and rustparity versions. Passing runs write nothing, and an existing log is never overwritten. The logs are only a record: they are not replayed on the next run. On the CLI, use `--log-dir DIR`.
 
 ## Scan a whole module
 
@@ -193,9 +232,10 @@ Failing tests show the full report, including the shrunk input. Raise or lower t
 rustparity reference.py:mean_py my_ext:mean -n 1000 --rtol 1e-9    # compare two functions (same as `rustparity check ...`)
 rustparity scan reference.py my_ext --exclude helper               # every function the two modules share
 rustparity scale reference.py:parse my_ext:parse --svg chart.svg   # timing across input sizes + crossover
+rustparity scan reference.py my_ext --threads 8 --log-dir logs      # also from 8 threads; log failures
 ```
 
-Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h` or `rustparity scale -h` to see all options. Common ones are `--rtol`, `--atol`, `--strict-types`, `--seed`, `--format {text,markdown,json}` and `-o FILE`.
+Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h` or `rustparity scale -h` to see all options. Common ones are `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--no-mutation-check`, `--format {text,markdown,json}` and `-o FILE`.
 
 ## In CI: reports for pull requests
 

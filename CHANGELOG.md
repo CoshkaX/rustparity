@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+- **In-place changes are compared.** If one side changes an argument in place and the other doesn't (a Python `xs.sort()` ported to a Rust `Vec<T>`, or Rust writing into a numpy array), or both change it differently, the case fails with kind `mutation`. Uncomparable arguments are skipped. Turn off with `check_mutation=False` / `--no-mutation-check`. Also in `assert_same`.
+- **Thread check:** `check(..., threads=N)` / `--threads N` calls the implementation from N threads at once on the passing cases and compares every result with a single-threaded call. Reports wrong results, exceptions and deadlocks (`thread_timeout`), and whether the GIL was on. `scan` shows a summary line.
+- **Failure logs:** `log_dir=` / `--log-dir DIR` writes a JSON log of a failing check, named by date and time. Passing runs write nothing; logs are never overwritten or replayed.
+- CI runs the test suite on free-threaded Python 3.14 (`3.14t`).
+- Fixed: once the shrink budget ran out, later failures of a kind already shown were listed with long unshrunk inputs. They are now left out (the total count is unchanged).
+- Note: because of the mutation check, a port that used to pass can now fail if it changes its arguments differently from the reference.
+
 ## 0.4.3 (maintenance)
 - Tested on Python 3.14 (CI now runs 3.10, 3.12, 3.13 and 3.14).
 - The Rust example uses PyO3 0.30.
