@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Dicts with NaN keys no longer fail by mistake. NaN != NaN, so a NaN key created by the implementation (for example converted back from Rust) never counted as the same key as the reference's NaN key. With `equal_nan=True` (the default), NaN keys are now matched by their values; the other keys must still be identical.
+
 ## 0.5.1 (bug fixes)
 - **Rust panics no longer crash the run.** PyO3 raises `PanicException`, which is a `BaseException`, so a panicking port stopped `check`, `scan` and `scale` with a traceback. A panic is now reported like any exception (e.g. `ref raised IndexError, impl raised PanicException`), also during benchmarks and in the thread check (where it was reported as a deadlock). `KeyboardInterrupt` still stops the run.
 - Dataclass results are compared field by field, so tolerances and NaN rules apply (a NaN field always failed before).

@@ -202,3 +202,49 @@ def test_file_can_import_modules_next_to_it(tmp_path, monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setattr("sys.path", list(__import__("sys").path))
     assert main(["pkgdir/uses_sibling_051.py:f", "plain_impl_051.py:f", "-n", "5", "--no-bench"]) == 0
+
+
+# --- NaN dict keys (fixed after 0.5.1, unreleased) ----------------------------
+
+def _nan():
+    return float("nan") + 0.0  # a new NaN object every time, like a value converted back from Rust
+
+
+def test_nan_dict_keys_made_by_the_implementation_match():
+    def ref(d: dict[float, float]) -> dict[float, float]:
+        return dict(d)
+
+    def impl(d: dict[float, float]) -> dict[float, float]:
+        return {k + 0.0: v for k, v in d.items()}
+
+    assert check(ref, impl, n=300, bench=False).ok
+
+
+def test_nan_dict_keys_values_are_still_compared():
+    assert compare({_nan(): 1.0}, {_nan(): 2.0}).path == "$[nan]"
+    assert compare({_nan(): {"a": 1}}, {_nan(): {"a": 2}}).path == "$[nan]['a']"
+    assert compare({_nan(): [1.0]}, {_nan(): [1.0 + 1e-12]}) is None
+
+
+def test_several_nan_dict_keys_are_matched_by_value():
+    from rustparity import Tolerance
+
+    assert compare({_nan(): 1, _nan(): 2}, {_nan(): 2, _nan(): 1}) is None
+    assert "NaN keys differ" in compare({_nan(): 1, _nan(): 2}, {_nan(): 2, _nan(): 3}).reason
+    # pairing 1.0 with 1.02 first would leave 1.05 without a partner; a full matching exists
+    assert compare({_nan(): 1.0, _nan(): 1.05}, {_nan(): 1.02, _nan(): 0.99}, Tolerance(rtol=0.03)) is None
+
+
+def test_nan_dict_keys_other_differences_and_equal_nan_off():
+    from rustparity import Tolerance
+
+    assert compare({_nan(): 1}, {_nan(): 1, _nan(): 1}).reason == "dict keys differ"
+    assert compare({_nan(): 1, 2.0: 1}, {_nan(): 1, 3.0: 1}).reason == "dict keys differ"
+    assert compare({_nan(): 1}, {_nan(): 1}, Tolerance(equal_nan=False)).reason == "dict keys differ"
+    assert compare({np.float32("nan"): 1.0}, {np.float32("nan"): 1.0}) is None
+
+
+def test_many_nan_dict_keys_do_not_overflow_the_stack():
+    e = {_nan(): i for i in range(400)}
+    a = {_nan(): i for i in range(400)}
+    assert compare(e, a) is None

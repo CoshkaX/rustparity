@@ -106,6 +106,10 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
 
     if isinstance(e, dict) and isinstance(a, dict):
         if set(e) != set(a):
+            if tol.equal_nan:
+                d = _compare_nan_keyed(e, a, tol, path)
+                if d is not _NOT_NAN_KEYS:
+                    return d
             return Difference(path, "dict keys differ", sorted(map(repr, e)), sorted(map(repr, a)))
         for k in e:
             d = compare(e[k], a[k], tol, f"{path}[{k!r}]")
@@ -156,6 +160,58 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
 def _is_nan(x: Any) -> bool:
     floating = (float, np.floating) if np is not None else float
     return isinstance(x, floating) and math.isnan(x)
+
+
+_NOT_NAN_KEYS = object()  # the key sets differ for a reason other than NaN keys
+
+
+def _compare_nan_keyed(e: dict, a: dict, tol: Tolerance, path: str) -> Any:
+    """Compare dicts whose key sets differ only because of NaN keys.
+
+    NaN != NaN, so a NaN key made by the implementation (e.g. converted back from
+    Rust) is never "the same key" as the reference's NaN key. With ``equal_nan``,
+    the NaN keys are matched by their values instead. Returns None (match), a
+    Difference, or ``_NOT_NAN_KEYS`` if NaN keys don't explain the difference.
+    """
+    e_nan, a_nan = [k for k in e if _is_nan(k)], [k for k in a if _is_nan(k)]
+    if not (e_nan or a_nan) or len(e_nan) != len(a_nan):
+        return _NOT_NAN_KEYS
+    if {k for k in e if not _is_nan(k)} != {k for k in a if not _is_nan(k)}:
+        return _NOT_NAN_KEYS
+    for k in e:
+        if not _is_nan(k):
+            d = compare(e[k], a[k], tol, f"{path}[{k!r}]")
+            if d:
+                return d
+    e_vals, a_vals = [e[k] for k in e_nan], [a[k] for k in a_nan]
+    if len(e_vals) == 1:
+        return compare(e_vals[0], a_vals[0], tol, f"{path}[nan]")
+    if len(e_vals) > 300:  # avoid deep recursion; such dicts are unrealistic, so compare in order
+        for x, y in zip(e_vals, a_vals):
+            d = compare(x, y, tol, f"{path}[nan]")
+            if d:
+                return d
+        return None
+    if _perfect_matching(e_vals, a_vals, tol):
+        return None
+    return Difference(f"{path}[nan]", f"values under the {len(e_vals)} NaN keys differ", e_vals, a_vals)
+
+
+def _perfect_matching(xs: list, ys: list, tol: Tolerance) -> bool:
+    """Can every x be paired with a different y that it compares equal to? (Kuhn's algorithm)"""
+    ok = [[compare(x, y, tol) is None for y in ys] for x in xs]
+    owner = [-1] * len(ys)  # owner[j] = index of the x paired with ys[j]
+
+    def place(i: int, seen: list) -> bool:
+        for j in range(len(ys)):
+            if ok[i][j] and not seen[j]:
+                seen[j] = True
+                if owner[j] == -1 or place(owner[j], seen):
+                    owner[j] = i
+                    return True
+        return False
+
+    return all(place(i, [False] * len(ys)) for i in range(len(xs)))
 
 
 def _is_instance_dataclass(x: Any) -> bool:
