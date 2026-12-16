@@ -95,7 +95,9 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
 
     if isinstance(e, _Frame) or isinstance(a, _Frame):
         if not (isinstance(e, _Frame) and isinstance(a, _Frame)):
-            return Difference(path, f"{type(e).__name__} vs {type(a).__name__}", e, a)
+            def name(x: Any) -> str:
+                return "DataFrame" if isinstance(x, _Frame) else type(x).__name__
+            return Difference(path, f"{name(e)} vs {name(a)}", expected, actual)
         if e.columns != a.columns:
             return Difference(path, "frame columns differ", list(e.columns), list(a.columns))
         for c in e.columns:
@@ -131,9 +133,11 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
     if isinstance(e, (set, frozenset)) and isinstance(a, (set, frozenset)):
         if e == a:
             return None
-        if tol.equal_nan:  # NaN != NaN, so {nan} == {nan} is False unless it is the same object
-            e_n, a_n = sum(map(_is_nan, e)), sum(map(_is_nan, a))
-            if e_n == a_n and {x for x in e if not _is_nan(x)} == {x for x in a if not _is_nan(x)}:
+        if len(e) == len(a):
+            # Elements only one side has exactly (NaN != NaN, floats off by rounding, tuples holding
+            # NaN, ...) are paired up with the normal rules; the match must be one-to-one.
+            e_only, a_only = [x for x in e if x not in a], [x for x in a if x not in e]
+            if len(e_only) == len(a_only) and _sets_match(e_only, a_only, tol):
                 return None
         return Difference(path, "set mismatch", e, a)
 
@@ -195,6 +199,16 @@ def _compare_nan_keyed(e: dict, a: dict, tol: Tolerance, path: str) -> Any:
     if _perfect_matching(e_vals, a_vals, tol):
         return None
     return Difference(f"{path}[nan]", f"values under the {len(e_vals)} NaN keys differ", e_vals, a_vals)
+
+
+def _sets_match(xs: list, ys: list, tol: Tolerance) -> bool:
+    if len(xs) <= 300:
+        return _perfect_matching(xs, ys, tol)
+    try:  # large sets: pair the elements in sorted order (exact for numbers)
+        xs, ys = sorted(xs), sorted(ys)
+    except TypeError:
+        return False
+    return all(compare(x, y, tol) is None for x, y in zip(xs, ys))
 
 
 def _perfect_matching(xs: list, ys: list, tol: Tolerance) -> bool:

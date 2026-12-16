@@ -61,6 +61,10 @@ def candidates(v: Any) -> Iterator[Any]:
                     yield float(int(v))
                 if abs(v) > 2:
                     yield v / 2
+    elif isinstance(v, tuple) and hasattr(type(v), "_fields"):  # namedtuple: fixed fields, keep the type
+        for name, item in zip(v._fields, v):
+            for c in candidates(item):
+                yield v._replace(**{name: c})
     elif isinstance(v, (str, bytes, list, tuple)):
         yield from _seq_candidates(v)
     elif isinstance(v, (set, frozenset)):

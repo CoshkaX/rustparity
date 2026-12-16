@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 (bug fixes)
 - Dicts with NaN keys no longer fail by mistake. NaN != NaN, so a NaN key created by the implementation (for example converted back from Rust) never counted as the same key as the reference's NaN key. With `equal_nan=True` (the default), NaN keys are now matched by their values; the other keys must still be identical.
+- Sets are compared element by element when they differ: tuples holding NaN no longer fail with `equal_nan=True`, and float elements use the tolerance (`{0.1 + 0.2}` matches `{0.3}`). Elements are paired one-to-one.
+- Shape hints such as `np.ndarray[tuple[int, int], np.dtype[np.float64]]` generate arrays with that many dimensions (they were always 1-D, so a port expecting 2-D input failed).
+- numpy scalar hints (`np.float32`, `np.int8`, `np.bool_`, ...) and a bare `tuple` hint are supported.
+- Shrinking keeps namedtuple inputs as namedtuples.
+- A DataFrame compared with another type no longer shows an internal class name.
+- `rustparity --version`.
+- README: the pandas index is not compared (this was already the case).
 
 ## 0.5.1 (bug fixes)
 - **Rust panics no longer crash the run.** PyO3 raises `PanicException`, which is a `BaseException`, so a panicking port stopped `check`, `scan` and `scale` with a traceback. A panic is now reported like any exception (e.g. `ref raised IndexError, impl raised PanicException`), also during benchmarks and in the thread check (where it was reported as a deadlock). `KeyboardInterrupt` still stops the run.

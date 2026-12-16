@@ -56,10 +56,10 @@ The only runtime dependency is `numpy`.
 | `int` | exact |
 | `float`, `complex` | `\|a - e\| <= atol + rtol·\|e\|`, NaN==NaN (configurable), signed infinities |
 | `bool` | exact, never equal to `int` |
-| `list` / `tuple` / `dict` / `set` | recursive; `list` and `tuple` count as the same unless `strict_types=True` |
+| `list` / `tuple` / `dict` / `set` | recursive; `list` and `tuple` count as the same unless `strict_types=True`. Set elements and NaN dict keys are paired one-to-one with the same rules |
 | `numpy.ndarray`, numpy scalars | shape, then `isclose` elementwise; reports the first bad index |
 | `torch.Tensor`, JAX arrays, CuPy arrays | converted to numpy (torch/jax/cupy are never imported by rustparity) |
-| `pandas` / `polars` `DataFrame` and `Series` | column names, then column-by-column |
+| `pandas` / `polars` `DataFrame` and `Series` | column names, then column-by-column (the index is not compared) |
 | dataclasses | field by field, with the same tolerance and NaN rules |
 | exceptions | same class name (`"type"`), both raise (`"any"`), or class + message (`"message"`). A Rust panic counts as an exception named `PanicException` |
 
@@ -69,7 +69,7 @@ Differences come with a path such as `$['scores'][3]` or `$[1, 2]`, so you can s
 
 When you don't pass `inputs=`, `rustparity` reads the reference function's type hints and generates `n` deterministic cases (set the seed with `seed=`). Required keyword-only parameters (`def f(x, *, k)`) are generated too and passed by keyword. Edge cases are mixed in on purpose: `0`, `±1`, the integer range limits, empty containers, `inf`, `-inf`, `nan`, `-0.0`, and subnormal floats. Strings include Turkish characters, emoji, tabs, and newlines.
 
-Supported hints: `int`, `float`, `bool`, `str`, `bytes`, `None`, `Optional`/`Union`, `Literal`, `list[T]`, `tuple[...]`, `dict[K, V]`, `set[T]`, `frozenset[T]`, dataclasses (built from their field types), `np.ndarray`, `npt.NDArray[np.int32]` (and other numeric and bool dtypes).
+Supported hints: `int`, `float`, `bool`, `str`, `bytes`, `None`, `Optional`/`Union`, `Literal`, `list[T]`, `tuple[...]`, `dict[K, V]`, `set[T]`, `frozenset[T]`, dataclasses (built from their field types), `np.ndarray`, `npt.NDArray[np.int32]` (and other numeric and bool dtypes), shape hints such as `np.ndarray[tuple[int, int], np.dtype[np.float64]]` (2-D), and numpy scalars such as `np.float32`.
 
 You can tune generation, for example to match a Rust `i32` argument:
 

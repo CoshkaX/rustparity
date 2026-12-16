@@ -8,6 +8,7 @@ are where ports usually diverge.
 from __future__ import annotations
 
 import inspect
+import math
 import random
 import sys
 import types
@@ -102,6 +103,8 @@ class Generator:
             inner = args[0] if args else int
             n = 0 if self._edge() else r.randint(0, cfg.max_len)
             return collection(self.value(inner) for _ in range(n))
+        if hint is tuple:
+            return tuple(self.value(int) for _ in range(0 if self._edge() else r.randint(0, cfg.max_len)))
         if origin in (tuple, typing.Tuple):
             if len(args) == 2 and args[1] is Ellipsis:
                 return tuple(self.value(args[0]) for _ in range(r.randint(0, cfg.max_len)))
@@ -113,8 +116,30 @@ class Generator:
         if isinstance(hint, type) and is_dataclass(hint):
             return self._dataclass(hint)
         if np is not None and _is_ndarray(hint, origin):
-            return self._array(_find_np_scalar(args))
+            return self._array(_find_np_scalar(args), ndim=_find_ndim(args))
+        if np is not None and isinstance(hint, type) and issubclass(hint, np.generic):
+            return self._np_scalar(hint)
         raise GenerationError(f"no generator for type hint {hint!r}; pass explicit inputs")
+
+    def _np_scalar(self, scalar: type) -> Any:
+        """A numpy scalar such as ``np.float32(1.5)``, within the range of its type."""
+        if issubclass(scalar, np.bool_):
+            return scalar(self.rng.random() < 0.5)
+        if issubclass(scalar, np.integer):
+            info = np.iinfo(scalar)
+            lo, hi = max(int(info.min), self.cfg.int_range[0]), min(int(info.max), self.cfg.int_range[1])
+            if lo > hi:
+                raise GenerationError(f"int_range {self.cfg.int_range} does not overlap the range of {scalar.__name__}")
+            if self._edge():
+                return scalar(self.rng.choice([v for v in (0, 1, -1, lo, hi) if lo <= v <= hi]))
+            return scalar(self.rng.randint(lo, hi))
+        if issubclass(scalar, np.inexact):
+            v = self.value(float)
+            biggest = float(np.finfo(scalar).max)
+            if math.isfinite(v):
+                v = max(-biggest, min(biggest, v))
+            return scalar(v)
+        raise GenerationError(f"no generator for numpy scalar type {scalar.__name__}; pass explicit inputs")
 
     def _dataclass(self, cls: type) -> Any:
         if self._dataclass_depth >= _MAX_DATACLASS_DEPTH:
@@ -165,12 +190,22 @@ class Generator:
                 out[self.value(k)] = self.value(v)
             return out
         if np is not None and _is_ndarray(hint, origin):
-            return self._array(_find_np_scalar(args), n)
+            return self._array(_find_np_scalar(args), n, ndim=_find_ndim(args))
         return self.value(hint)
 
-    def _array(self, dtype: Any, n: int | None = None) -> Any:
-        if n is None:
-            n = 0 if self._edge() else self.rng.randint(min(1, self.cfg.max_len), self.cfg.max_len)
+    def _array(self, dtype: Any, n: int | None = None, ndim: int = 1) -> Any:
+        """An array with ``n`` rows (random if None); extra dimensions get 1-4 elements."""
+        if ndim == 0:
+            shape: tuple = ()
+        else:
+            if n is None:
+                n = 0 if self._edge() else self.rng.randint(min(1, self.cfg.max_len), self.cfg.max_len)
+            shape = (n,) + tuple(self.rng.randint(1, 4) for _ in range(ndim - 1))
+        size = int(np.prod(shape, dtype=np.int64))
+        flat = self._flat_array(dtype, size)
+        return flat.reshape(shape)
+
+    def _flat_array(self, dtype: Any, n: int) -> Any:
         seed = self.rng.randrange(2**32)
         g = np.random.default_rng(seed)
         if np.issubdtype(dtype, np.integer):
@@ -197,6 +232,17 @@ def _is_ndarray(hint: Any, origin: Any) -> bool:
     # numpy>=2: npt.NDArray is a TypeAliasType whose __value__ is np.ndarray[...]
     value = getattr(origin, "__value__", None)
     return value is not None and typing.get_origin(value) is np.ndarray
+
+
+def _find_ndim(args: tuple) -> int:
+    """Number of dimensions from a shape hint such as ``np.ndarray[tuple[int, int], ...]``; default 1."""
+    for a in args:
+        if typing.get_origin(a) in (tuple, typing.Tuple):
+            dims = typing.get_args(a)
+            if Ellipsis in dims:
+                return 1
+            return len(dims)  # tuple[()] -> 0-d
+    return 1
 
 
 def _find_np_scalar(args: tuple) -> Any:

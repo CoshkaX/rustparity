@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ._loading import load_callable
+from . import __version__
 from .generate import GenConfig
 
 COMMANDS = ("check", "scan", "scale")
@@ -40,6 +41,7 @@ def _common(p: argparse.ArgumentParser, *, cases: bool = True) -> None:
     p.add_argument("--strict-types", action="store_true", help="list!=tuple, int!=float, dtypes must match")
     p.add_argument("--format", choices=["text", "markdown", "json"], default="text", help="output format")
     p.add_argument("-o", "--output", help="also write the report to this file (in --format)")
+    p.add_argument("--version", action="version", version=f"rustparity {__version__}")
 
 
 def _check_opts(p: argparse.ArgumentParser) -> None:
