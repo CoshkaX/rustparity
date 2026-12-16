@@ -433,6 +433,12 @@ def _thread_check(impl: Callable, cases: list[Case], threads: int, tol: Toleranc
     for case in cases:
         ok, val, _, _ = _call(impl, case)
         if ok:
+            # Keep a snapshot: if impl returns the same shared object every time, comparing that
+            # object with itself later would hide every race.
+            try:
+                val = copy.deepcopy(val)
+            except Exception:  # noqa: BLE001 - uncopyable results are compared as they are
+                pass
             expected.append((case, val))
     if not expected:
         report.notes.append("thread check skipped: the implementation raised on every case when called again")

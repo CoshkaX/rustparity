@@ -81,3 +81,19 @@ def test_number_sets_nan_rules():
     assert compare({nan1, 1.0}, {nan2, 1.0}) is None
     assert compare({nan1}, {nan2}, Tolerance(equal_nan=False)) is not None
     assert compare({1.0, 2.0}, {1.0, 2.5}) is not None
+
+
+def test_thread_check_sees_races_on_a_shared_returned_object():
+    shared: list = []
+
+    def ref(xs: list[int]) -> list[int]:
+        return list(xs)
+
+    def returns_shared(xs: list[int]) -> list[int]:
+        shared[:] = xs
+        time.sleep(0.0002)  # let another thread overwrite it
+        return shared
+
+    report = check(ref, returns_shared, n=60, threads=8, bench=False)
+    assert report.n_mismatches == 0
+    assert report.thread_failures > 0

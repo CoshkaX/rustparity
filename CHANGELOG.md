@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.3 (bug fixes)
 - A dataclass that defines its own `__eq__` is compared with it again (0.5.1 compared every dataclass field by field, so fields the class ignores on purpose made results differ).
 - Sizes fixed with `Literal` in shape hints are kept: `np.ndarray[tuple[int, Literal[3]], ...]` always has 3 columns (0.5.2 picked a random width, so a port expecting 3 columns failed).
 - Comparing large sets of numbers that differ only by rounding is fast again (pairs in sorted order instead of a general matching).
+- Thread check: an implementation that returns the same shared object on every call (e.g. a reused buffer) no longer hides races, because the single-threaded result is kept as a snapshot.
+- README: `-0.0` and `0.0` count as equal (this was already the case).
 
 ## 0.5.2 (bug fixes)
 - Dicts with NaN keys no longer fail by mistake. NaN != NaN, so a NaN key created by the implementation (for example converted back from Rust) never counted as the same key as the reference's NaN key. With `equal_nan=True` (the default), NaN keys are now matched by their values; the other keys must still be identical.

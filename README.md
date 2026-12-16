@@ -54,7 +54,7 @@ The only runtime dependency is `numpy`.
 | Type | How |
 |---|---|
 | `int` | exact |
-| `float`, `complex` | `\|a - e\| <= atol + rtol·\|e\|`, NaN==NaN (configurable), signed infinities |
+| `float`, `complex` | `\|a - e\| <= atol + rtol·\|e\|`, NaN==NaN (configurable), signed infinities; `-0.0` equals `0.0` |
 | `bool` | exact, never equal to `int` |
 | `list` / `tuple` / `dict` / `set` | recursive; `list` and `tuple` count as the same unless `strict_types=True`. Set elements and NaN dict keys are paired one-to-one with the same rules |
 | `numpy.ndarray`, numpy scalars | shape, then `isclose` elementwise; reports the first bad index |
