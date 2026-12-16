@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.3 (maintenance)
 - Tested on Python 3.14 (CI now runs 3.10, 3.12, 3.13 and 3.14).
 - The Rust example uses PyO3 0.30.
 - CI and release workflows use the current major versions of the GitHub actions (Node 24).
