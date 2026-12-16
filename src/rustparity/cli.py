@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import traceback
 from pathlib import Path
 from typing import Any, Callable
 
@@ -104,6 +105,10 @@ def main(argv: list[str] | None = None) -> int:
         report, ok = _run(command, args)
     except (ImportError, FileNotFoundError, AttributeError, ValueError, TypeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - e.g. a SyntaxError in a reference file: exit 2, not 1
+        traceback.print_exc()
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
 
     rendered = {"text": lambda: str(report) + "\n", "markdown": report.to_markdown,

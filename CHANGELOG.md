@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.1 (bug fixes)
+- **Rust panics no longer crash the run.** PyO3 raises `PanicException`, which is a `BaseException`, so a panicking port stopped `check`, `scan` and `scale` with a traceback. A panic is now reported like any exception (e.g. `ref raised IndexError, impl raised PanicException`), also during benchmarks and in the thread check (where it was reported as a deadlock). `KeyboardInterrupt` still stops the run.
+- Dataclass results are compared field by field, so tolerances and NaN rules apply (a NaN field always failed before).
+- Object arrays that hold arrays no longer fail with "could not compare".
+- `float32` NaN inside sets no longer fails with `equal_nan=True`.
+- Generated `float16` arrays stay finite (most values used to overflow to `inf`).
+- Arrays of non-numeric dtypes (e.g. `datetime64`) give a clear `GenerationError` instead of a crash that also stopped `scan`.
+- `GenConfig(max_len=0)` works for arrays.
+- Type hints that can't be resolved now say so (and why) instead of "parameters without type hints". Callable objects use their `__call__` hints.
+- Inputs that can't be deep-copied give a clear error.
+- `scale`: a size of `0` no longer crashes the crossover estimate, and a function that changes its input in place is reported instead of being timed on already-changed data.
+- CLI: an exception while loading a file (e.g. a `SyntaxError`) exits with code `2`, not `1`, so CI doesn't mistake it for a mismatch. A `file.py` can import modules that sit next to it.
+- The thread check copies each input right before the call, so memory no longer grows with `threads × cases`.
+
 ## 0.5.0
 - **In-place changes are compared.** If one side changes an argument in place and the other doesn't (a Python `xs.sort()` ported to a Rust `Vec<T>`, or Rust writing into a numpy array), or both change it differently, the case fails with kind `mutation`. Uncomparable arguments are skipped. Turn off with `check_mutation=False` / `--no-mutation-check`. Also in `assert_same`.
 - **Thread check:** `check(..., threads=N)` / `--threads N` calls the implementation from N threads at once on the passing cases and compares every result with a single-threaded call. Reports wrong results, exceptions and deadlocks (`thread_timeout`), and whether the GIL was on. `scan` shows a summary line.

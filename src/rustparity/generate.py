@@ -170,7 +170,7 @@ class Generator:
 
     def _array(self, dtype: Any, n: int | None = None) -> Any:
         if n is None:
-            n = 0 if self._edge() else self.rng.randint(1, self.cfg.max_len)
+            n = 0 if self._edge() else self.rng.randint(min(1, self.cfg.max_len), self.cfg.max_len)
         seed = self.rng.randrange(2**32)
         g = np.random.default_rng(seed)
         if np.issubdtype(dtype, np.integer):
@@ -181,7 +181,11 @@ class Generator:
             return g.integers(lo, hi, size=n, endpoint=True, dtype=dtype)
         if np.issubdtype(dtype, np.bool_):
             return g.random(n) < 0.5
-        arr = g.uniform(*self.cfg.float_range, size=n).astype(dtype)
+        if not np.issubdtype(dtype, np.number):
+            raise GenerationError(f"no generator for arrays of {np.dtype(dtype)}; pass explicit inputs")
+        lo, hi = self.cfg.float_range
+        biggest = float(np.finfo(dtype).max)  # e.g. 65504 for float16: stay finite
+        arr = g.uniform(max(lo, -biggest), min(hi, biggest), size=n).astype(dtype)
         if self.cfg.special_floats and n and self._edge():
             arr[g.integers(0, n)] = self.rng.choice([np.inf, -np.inf, np.nan, -0.0])
         return arr
@@ -223,19 +227,30 @@ def is_sized_hint(hint: Any) -> bool:
 def _required_param_hints(fn: Callable) -> tuple[list[Any], dict[str, Any]]:
     """Type hints of the required parameters: (positional, keyword-only by name)."""
     sig = inspect.signature(fn)
+    resolve_error: Exception | None = None
     try:
         hints = typing.get_type_hints(fn)
-    except Exception:  # noqa: BLE001
-        hints = {}
+    except Exception as exc:  # noqa: BLE001 - e.g. a forward reference to an undefined name
+        hints, resolve_error = {}, exc
     params = [p for p in sig.parameters.values()
               if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty]
+    for p in params:  # callable objects, functools.partial, ...: use the signature's annotations
+        if p.name not in hints and p.annotation is not p.empty and not isinstance(p.annotation, str):
+            hints[p.name] = p.annotation
     missing = [p.name for p in params if p.name not in hints]
+    if missing and resolve_error is not None and any(p.annotation is not p.empty for p in params):
+        raise GenerationError(f"{_fn_name(fn)}: cannot resolve the type hints "
+                              f"({type(resolve_error).__name__}: {resolve_error}). Pass `inputs=`.")
     if missing:
-        raise GenerationError(f"{getattr(fn, '__name__', fn)}: parameters without type hints: {missing}. "
+        raise GenerationError(f"{_fn_name(fn)}: parameters without type hints: {missing}. "
                               "Annotate them or pass `inputs=`.")
     positional = [hints[p.name] for p in params if p.kind != p.KEYWORD_ONLY]
     keyword = {p.name: hints[p.name] for p in params if p.kind == p.KEYWORD_ONLY}
     return positional, keyword
+
+
+def _fn_name(fn: Callable) -> str:
+    return getattr(fn, "__name__", None) or type(fn).__name__
 
 
 def cases_from_signature(fn: Callable, n: int, seed: int = 0, config: GenConfig | None = None) -> Iterator[Case]:

@@ -25,6 +25,9 @@ def load_module(target: str | types.ModuleType) -> types.ModuleType:
             # never replace a real module (e.g. a reference file called json.py would break json)
             raise ImportError(f"{path.name}: a module named {path.stem!r} is already imported "
                               f"(for example from the standard library); rename the file")
+        folder = str(path.parent)
+        if folder not in sys.path:  # so the file can import modules next to it, like `python file.py`
+            sys.path.append(folder)  # appended: files there never shadow installed modules
         spec = importlib.util.spec_from_file_location(path.stem, path)
         if spec is None or spec.loader is None:
             raise ImportError(f"cannot load {path}")

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 from xml.sax.saxutils import escape
 
+from ._errors import is_result
 from .compare import Tolerance, compare
 from .generate import Case, GenConfig, case_for_size
 
@@ -158,7 +159,7 @@ class ScalingReport:
 
 def _interpolate(a: ScalePoint, b: ScalePoint) -> float:
     """Size where speedup crosses 1.0, interpolating log(speedup) against log(size)."""
-    xa, xb = math.log(a.size), math.log(b.size)
+    xa, xb = math.log(max(a.size, 1)), math.log(max(b.size, 1))  # size 0 is allowed
     ya, yb = math.log(a.speedup), math.log(b.speedup)  # type: ignore[arg-type]
     if yb == ya:
         return float(b.size)
@@ -236,9 +237,10 @@ def scale(
 
     Results are compared at every size; a size where they differ is reported as
     a mismatch (and still timed). The same argument objects are reused across
-    timing loops, so functions should not mutate their inputs.
+    timing loops, so a size where either function changes its input in place is
+    reported as an error and not timed.
     """
-    from .runner import _name, _to_case  # local import avoids a cycle
+    from .runner import _changed, _name, _to_case  # local import avoids a cycle
 
     sizes = sorted({int(s) for s in sizes})
     if not sizes or sizes[0] < 0:
@@ -255,14 +257,20 @@ def scale(
         report.points.append(point)
         r_args, r_kw = copy.deepcopy(case.args), copy.deepcopy(case.kwargs)
         i_args, i_kw = copy.deepcopy(case.args), copy.deepcopy(case.kwargs)
+        r_in = (copy.deepcopy(r_args), copy.deepcopy(r_kw))
+        i_in = (copy.deepcopy(i_args), copy.deepcopy(i_kw))
         try:
-            r_val = ref(*copy.deepcopy(r_args), **copy.deepcopy(r_kw))
-        except Exception as exc:  # noqa: BLE001
+            r_val = ref(*r_in[0], **r_in[1])
+        except BaseException as exc:  # noqa: BLE001 - Rust panics are BaseExceptions
+            if not is_result(exc):
+                raise
             point.error = f"ref raised {type(exc).__name__}: {exc}"
             continue
         try:
-            i_val = impl(*copy.deepcopy(i_args), **copy.deepcopy(i_kw))
-        except Exception as exc:  # noqa: BLE001
+            i_val = impl(*i_in[0], **i_in[1])
+        except BaseException as exc:  # noqa: BLE001
+            if not is_result(exc):
+                raise
             point.error = f"impl raised {type(exc).__name__}: {exc}"
             continue
         try:
@@ -272,10 +280,18 @@ def scale(
         else:
             if diff is not None:
                 point.mismatch = str(diff)
+        changed = [side for side, (args, kw) in (("ref", r_in), ("impl", i_in))
+                   if _changed((case.args, case.kwargs), (args, kw), tol)]
+        if changed:  # timing reuses the same input, so a function that changes it is timed on other data
+            point.error = (f"{' and '.join(changed)} mutated the input in place; scale() reuses inputs "
+                           "across timing loops, so timings would be wrong")
+            continue
         try:
             point.ref_seconds = _per_call(ref, r_args, r_kw, min_time, repeat)
             point.impl_seconds = _per_call(impl, i_args, i_kw, min_time, repeat)
-        except Exception as exc:  # noqa: BLE001 - e.g. the function mutates its input and fails on reuse
+        except BaseException as exc:  # noqa: BLE001 - e.g. the function mutates its input and fails on reuse
+            if not is_result(exc):
+                raise
             point.ref_seconds = point.impl_seconds = None
             point.error = (f"raised {type(exc).__name__} while timing ({exc}); functions must not mutate "
                            "their inputs, because scale() reuses them across timing loops")

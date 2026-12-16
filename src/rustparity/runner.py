@@ -15,6 +15,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
+from ._errors import is_result
 from .compare import Difference, Tolerance, compare
 from .generate import Case, GenConfig, cases_from_signature
 from .shrink import shrink_case
@@ -231,11 +232,22 @@ def _call(fn: Callable, case: Case) -> tuple[bool, Any, tuple, dict]:
     """Call ``fn`` on a deep copy of the inputs. Returns (returned normally, value or exception,
     the copied args and kwargs as they are after the call)."""
     # Deep-copy inputs so an implementation that mutates them cannot affect the other.
-    args, kwargs = copy.deepcopy(case.args), copy.deepcopy(case.kwargs)
+    args, kwargs = _copy_inputs(case)
     try:
         return True, fn(*args, **kwargs), args, kwargs
-    except Exception as exc:  # noqa: BLE001
+    except BaseException as exc:  # noqa: BLE001 - Rust panics are BaseExceptions
+        if not is_result(exc):
+            raise
         return False, exc, args, kwargs
+
+
+def _copy_inputs(case: Case) -> tuple[tuple, dict]:
+    try:
+        return copy.deepcopy(case.args), copy.deepcopy(case.kwargs)
+    except Exception as exc:  # noqa: BLE001
+        raise TypeError(f"cannot copy the input {_trim(repr(case))} ({type(exc).__name__}: {exc}). "
+                        "rustparity gives each implementation its own deep copy of every input, "
+                        "so inputs must support copy.deepcopy") from exc
 
 
 def _same(a: Any, b: Any, tol: Tolerance) -> bool | None:
@@ -244,6 +256,15 @@ def _same(a: Any, b: Any, tol: Tolerance) -> bool | None:
         return compare(a, b, tol) is None
     except Exception:  # noqa: BLE001
         return None
+
+
+def _changed(before: tuple[tuple, dict], after: tuple[tuple, dict], tol: Tolerance) -> bool:
+    """True if some argument in ``after`` clearly differs from ``before`` (uncomparable ones are ignored)."""
+    pairs = list(zip(before[0], after[0])) + [(before[1][k], after[1][k]) for k in before[1]]
+    for old, new in pairs:
+        if _same(old, new, tol) is False and _same(old, copy.deepcopy(old), tol):
+            return True
+    return False
 
 
 def _arg_label(fn: Callable, index: int) -> str:
@@ -374,7 +395,9 @@ def check(
         try:
             ref_s = _time(ref, ok_cases, bench_repeat)
             impl_s = _time(impl, ok_cases, bench_repeat)
-        except Exception as exc:  # noqa: BLE001 - e.g. a function that fails only sometimes
+        except BaseException as exc:  # noqa: BLE001 - e.g. a function that fails only sometimes
+            if not is_result(exc):
+                raise
             report.notes.append(f"benchmark skipped: a call raised {type(exc).__name__} during timing "
                                 f"({exc}); the function may not be deterministic")
         else:
@@ -415,11 +438,10 @@ def _thread_check(impl: Callable, cases: list[Case], threads: int, tol: Toleranc
         report.notes.append("thread check skipped: the implementation raised on every case when called again")
         return
     passes = max(1, -(-200 // len(expected)))  # at least ~200 calls per thread
-    work = []  # inputs are copied before the threads start, so copying does not hide races
+    work = []  # each thread starts at a different case, so different inputs overlap
     for k in range(threads):
         start = k * len(expected) // threads
-        order = (expected[start:] + expected[:start]) * passes
-        work.append([(c, val, copy.deepcopy(c.args), copy.deepcopy(c.kwargs)) for c, val in order])
+        work.append((expected[start:] + expected[:start]) * passes)
     failures: list[list[tuple[Case, str]]] = [[] for _ in range(threads)]
     finished = [False] * threads
     barrier = threading.Barrier(threads)
@@ -429,10 +451,14 @@ def _thread_check(impl: Callable, cases: list[Case], threads: int, tol: Toleranc
             barrier.wait(timeout)
         except threading.BrokenBarrierError:
             return
-        for case, want, args, kwargs in work[k]:
+        for case, want in work[k]:
+            # Each call gets its own copy (made here, so memory stays small for large inputs).
+            args, kwargs = copy.deepcopy(case.args), copy.deepcopy(case.kwargs)
             try:
                 got = impl(*args, **kwargs)
-            except Exception as exc:  # noqa: BLE001
+            except BaseException as exc:  # noqa: BLE001 - Rust panics are BaseExceptions
+                if not is_result(exc):
+                    raise
                 failures[k].append((case, f"raised {type(exc).__name__}: {exc} when called from {threads} "
                                           f"threads at once (it returned normally when called alone)"))
                 continue

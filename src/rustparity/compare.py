@@ -6,6 +6,7 @@ importing them) torch / jax tensors, CuPy arrays, and pandas / polars frames and
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import numbers
 from dataclasses import dataclass
@@ -132,6 +133,17 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
                 return None
         return Difference(path, "set mismatch", e, a)
 
+    if _is_instance_dataclass(e) and _is_instance_dataclass(a):
+        e_fields = [f.name for f in dataclasses.fields(e) if f.compare]
+        a_fields = [f.name for f in dataclasses.fields(a) if f.compare]
+        if type(e) is not type(a) and (tol.strict_types or e_fields != a_fields):
+            return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
+        for name in e_fields:  # field by field, so tolerances and NaN rules apply inside
+            d = compare(getattr(e, name), getattr(a, name), tol, f"{path}.{name}")
+            if d:
+                return d
+        return None
+
     try:
         equal = bool(e == a)
     except Exception as exc:  # noqa: BLE001
@@ -142,7 +154,12 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
 
 
 def _is_nan(x: Any) -> bool:
-    return isinstance(x, float) and math.isnan(x)
+    floating = (float, np.floating) if np is not None else float
+    return isinstance(x, floating) and math.isnan(x)
+
+
+def _is_instance_dataclass(x: Any) -> bool:
+    return dataclasses.is_dataclass(x) and not isinstance(x, type)
 
 
 def _compare_numbers(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
@@ -190,9 +207,15 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
     if numeric and (e.dtype.kind in "fc" or a.dtype.kind in "fc"):
         close = np.isclose(a, e, rtol=tol.rtol, atol=tol.atol, equal_nan=tol.equal_nan)
     else:
-        close = np.asarray(e == a)
-        if close.shape != e.shape:  # elementwise comparison failed
-            close = np.full(e.shape, bool(np.array_equal(e, a)))
+        is_object = e.dtype.kind == "O" or a.dtype.kind == "O"
+        try:
+            close = np.asarray(e == a)
+            if close.shape != e.shape:  # elementwise comparison failed
+                raise ValueError("no elementwise result")
+            close = close.astype(bool)
+        except Exception:  # noqa: BLE001 - e.g. object arrays holding arrays
+            # object arrays: mark everything as different, then compare element by element below
+            close = np.zeros(e.shape, bool) if is_object else np.full(e.shape, bool(np.array_equal(e, a)))
         if tol.equal_nan and e.dtype.kind in "mM" and a.dtype.kind in "mM":
             close = close | (np.isnat(e) & np.isnat(a))
     if not close.all() and (e.dtype.kind == "O" or a.dtype.kind == "O"):
