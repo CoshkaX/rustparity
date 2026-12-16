@@ -84,6 +84,10 @@ class Report:
         elif self.n_both_raised == self.n_cases:
             out.append("every case raised an exception in both implementations, so no return values "
                        "were compared (check the inputs or type hints)")
+        elif self.n_cases >= 20 and self.n_both_raised >= 0.9 * self.n_cases:
+            out.append(f"only {self.n_cases - self.n_both_raised} of {self.n_cases} cases returned a value "
+                       f"(the rest raised the same exception in both), so this result rests on few "
+                       f"comparisons; pass `inputs=` that fit the function")
         return out + self.notes
 
     @property
@@ -358,6 +362,7 @@ def check(
     report = Report(_name(ref), _name(impl))
     ok_cases: list[Case] = []
     seen: set[tuple[str, str]] = set()
+    shown_details: set[tuple[str, str]] = set()  # (kind, detail) of reported failures
     shrink_budget = 3 * max_reported
 
     for case in cases:
@@ -373,6 +378,8 @@ def check(
         if len(report.mismatches) >= max_reported or (repr(case), mismatch.kind) in seen:
             continue
         seen.add((repr(case), mismatch.kind))
+        if mismatch.kind != "value" and (mismatch.kind, mismatch.detail) in shown_details:
+            continue  # e.g. the same "ref raised X, impl raised Y" again: counted, not listed twice
         if shrink and shrink_budget <= 0 and any(m.kind == mismatch.kind for m in report.mismatches):
             continue  # out of shrink budget: don't add long unshrunk inputs of a kind already shown
         if shrink and shrink_budget > 0:
@@ -389,6 +396,9 @@ def check(
                 if shrunk is not None:
                     shrunk.original = case
                     mismatch = shrunk
+        if mismatch.kind != "value" and (mismatch.kind, mismatch.detail) in shown_details:
+            continue
+        shown_details.add((mismatch.kind, mismatch.detail))
         report.mismatches.append(mismatch)
 
     if bench and ok_cases:

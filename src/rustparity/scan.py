@@ -91,18 +91,23 @@ class ScanReport:
     def __str__(self) -> str:
         c = self.counts()
         status = "PASS" if self.ok else "FAIL"
+        w = max([24] + [len(e.name) for e in self.entries])
         lines = [f"[{status}] scan {self.impl_module} vs {self.ref_module}: "
                  f"{c['pass']} pass, {c['fail']} fail, {c['skipped']} skipped",
-                 f"  {'function':<24} {'status':<8} {'cases':>7} {'mismatch':>9} {'speedup':>9}"]
+                 f"  {'function':<{w}} {'status':<8} {'cases':>7} {'mismatch':>9} {'speedup':>9}"]
         for e in self.entries:
             if e.report is None:
-                lines.append(f"  {e.name:<24} {e.status:<8} {'-':>7} {'-':>9} {'-':>9}  ({e.skipped})")
+                lines.append(f"  {e.name:<{w}} {e.status:<8} {'-':>7} {'-':>9} {'-':>9}  ({e.skipped})")
                 continue
             r = e.report
             sp = f"{r.speedup:.2f}x" if r.speedup is not None else "-"
-            lines.append(f"  {e.name:<24} {e.status:<8} {r.n_cases:>7} {r.n_mismatches:>9} {sp:>9}")
+            lines.append(f"  {e.name:<{w}} {e.status:<8} {r.n_cases:>7} {r.n_mismatches:>9} {sp:>9}")
         if self.missing_in_impl:
             lines.append(f"  not in implementation: {', '.join(self.missing_in_impl)}")
+        for e in self.entries:  # failing reports below show their own warnings
+            if e.status == "pass" and e.report is not None:
+                for warning in e.report.warnings:
+                    lines.append(f"  WARNING ({e.name}): {warning}")
         if self._thread_summary():
             lines.append("  " + self._thread_summary())
         for e in self.entries:
@@ -147,6 +152,10 @@ class ScanReport:
             lines.append(f"| `{e.name}` | {icons[e.status]} | {r.n_cases} | {r.n_mismatches} | {sp} |")
         if self.missing_in_impl:
             lines += ["", "Not in implementation: " + ", ".join(f"`{n}`" for n in self.missing_in_impl)]
+        for e in self.entries:
+            if e.status == "pass" and e.report is not None:
+                for warning in e.report.warnings:
+                    lines += ["", f"> ⚠️ `{e.name}`: {warning.replace('|', '/')}"]
         if self._thread_summary():
             lines += ["", f"🧵 {self._thread_summary()}"]
         for e in self.entries:

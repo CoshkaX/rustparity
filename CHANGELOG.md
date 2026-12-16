@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.4 (bug fixes)
+Found by running rustparity on real Python-to-Rust ports (jellyfish, orjson, jiter, rtoml, markdown-it-pyrs, cramjam).
+- **A PASS that compared almost nothing now says so.** When 90% or more of the cases raised the same exception in both implementations (e.g. random strings fed to a JSON parser), the report warns that only a few values were compared. `scan` shows these warnings for passing functions too (it used to show a plain "pass").
+- The same exception mismatch (e.g. `ref raised TOMLDecodeError, impl raised TomlParsingError`) is listed once instead of once per input; the count of failing cases is unchanged.
+- The `scan` table stays aligned with long function names.
+
 ## 0.5.3 (bug fixes)
 - A dataclass that defines its own `__eq__` is compared with it again (0.5.1 compared every dataclass field by field, so fields the class ignores on purpose made results differ).
 - Sizes fixed with `Literal` in shape hints are kept: `np.ndarray[tuple[int, Literal[3]], ...]` always has 3 columns (0.5.2 picked a random width, so a port expecting 3 columns failed).
