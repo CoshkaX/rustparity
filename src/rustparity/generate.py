@@ -116,7 +116,7 @@ class Generator:
         if isinstance(hint, type) and is_dataclass(hint):
             return self._dataclass(hint)
         if np is not None and _is_ndarray(hint, origin):
-            return self._array(_find_np_scalar(args), ndim=_find_ndim(args))
+            return self._array(_find_np_scalar(args), ndim=_find_ndim(args), dims=_find_dims(args))
         if np is not None and isinstance(hint, type) and issubclass(hint, np.generic):
             return self._np_scalar(hint)
         raise GenerationError(f"no generator for type hint {hint!r}; pass explicit inputs")
@@ -190,17 +190,25 @@ class Generator:
                 out[self.value(k)] = self.value(v)
             return out
         if np is not None and _is_ndarray(hint, origin):
-            return self._array(_find_np_scalar(args), n, ndim=_find_ndim(args))
+            dims = _find_dims(args)
+            if dims:  # scale the rows, keep sizes the hint fixes for the other dimensions
+                dims = (None,) + dims[1:]
+            return self._array(_find_np_scalar(args), n, ndim=_find_ndim(args), dims=dims)
         return self.value(hint)
 
-    def _array(self, dtype: Any, n: int | None = None, ndim: int = 1) -> Any:
-        """An array with ``n`` rows (random if None); extra dimensions get 1-4 elements."""
+    def _array(self, dtype: Any, n: int | None = None, ndim: int = 1, dims: tuple | None = None) -> Any:
+        """An array with ``n`` rows (random if None). Other dimensions use the size a shape hint
+        fixes with ``Literal[k]``, or else 1-4 elements."""
         if ndim == 0:
             shape: tuple = ()
         else:
+            if dims and dims[0] is not None:
+                n = dims[0]  # the hint fixes the number of rows too
             if n is None:
                 n = 0 if self._edge() else self.rng.randint(min(1, self.cfg.max_len), self.cfg.max_len)
-            shape = (n,) + tuple(self.rng.randint(1, 4) for _ in range(ndim - 1))
+            fixed = list(dims or ())[1:]
+            shape = (n,) + tuple(fixed[i] if i < len(fixed) and fixed[i] is not None else self.rng.randint(1, 4)
+                                 for i in range(ndim - 1))
         size = int(np.prod(shape, dtype=np.int64))
         flat = self._flat_array(dtype, size)
         return flat.reshape(shape)
@@ -243,6 +251,21 @@ def _find_ndim(args: tuple) -> int:
                 return 1
             return len(dims)  # tuple[()] -> 0-d
     return 1
+
+
+def _find_dims(args: tuple) -> tuple | None:
+    """Per-dimension sizes fixed by ``Literal[k]`` in a shape hint (None where not fixed)."""
+    for a in args:
+        if typing.get_origin(a) in (tuple, typing.Tuple):
+            dims = typing.get_args(a)
+            if Ellipsis in dims:
+                return None
+            out = []
+            for d in dims:
+                lit = typing.get_args(d) if typing.get_origin(d) is typing.Literal else ()
+                out.append(lit[0] if len(lit) == 1 and isinstance(lit[0], int) and lit[0] >= 0 else None)
+            return tuple(out)
+    return None
 
 
 def _find_np_scalar(args: tuple) -> Any:

@@ -141,7 +141,7 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
                 return None
         return Difference(path, "set mismatch", e, a)
 
-    if _is_instance_dataclass(e) and _is_instance_dataclass(a):
+    if _fieldwise_dataclass(e) and _fieldwise_dataclass(a):
         e_fields = [f.name for f in dataclasses.fields(e) if f.compare]
         a_fields = [f.name for f in dataclasses.fields(a) if f.compare]
         if type(e) is not type(a) and (tol.strict_types or e_fields != a_fields):
@@ -202,6 +202,13 @@ def _compare_nan_keyed(e: dict, a: dict, tol: Tolerance, path: str) -> Any:
 
 
 def _sets_match(xs: list, ys: list, tol: Tolerance) -> bool:
+    if all(_plain_real(v) for v in xs + ys):
+        # numbers: pair NaNs with NaNs and the rest in sorted order (fast, and exact for a line)
+        x_nan, y_nan = [v for v in xs if _is_nan(v)], [v for v in ys if _is_nan(v)]
+        if len(x_nan) != len(y_nan) or (x_nan and not tol.equal_nan):
+            return False
+        xs, ys = sorted(v for v in xs if not _is_nan(v)), sorted(v for v in ys if not _is_nan(v))
+        return all(compare(x, y, tol) is None for x, y in zip(xs, ys))
     if len(xs) <= 300:
         return _perfect_matching(xs, ys, tol)
     try:  # large sets: pair the elements in sorted order (exact for numbers)
@@ -209,6 +216,10 @@ def _sets_match(xs: list, ys: list, tol: Tolerance) -> bool:
     except TypeError:
         return False
     return all(compare(x, y, tol) is None for x, y in zip(xs, ys))
+
+
+def _plain_real(v: Any) -> bool:
+    return isinstance(v, numbers.Real) and not isinstance(v, bool)
 
 
 def _perfect_matching(xs: list, ys: list, tol: Tolerance) -> bool:
@@ -228,8 +239,19 @@ def _perfect_matching(xs: list, ys: list, tol: Tolerance) -> bool:
     return all(place(i, [False] * len(ys)) for i in range(len(xs)))
 
 
-def _is_instance_dataclass(x: Any) -> bool:
-    return dataclasses.is_dataclass(x) and not isinstance(x, type)
+def _fieldwise_dataclass(x: Any) -> bool:
+    """Dataclass instance whose equality is the generated field-by-field one (or identity).
+
+    A class that defines its own ``__eq__`` keeps it: it may ignore some fields on purpose.
+    """
+    if not dataclasses.is_dataclass(x) or isinstance(x, type):
+        return False
+    eq = type(x).__eq__
+    if eq is object.__eq__:  # eq=False: identity, which is useless for comparing two results
+        return True
+    code = getattr(eq, "__code__", None)
+    # dataclasses builds __eq__ with exec(), so its code comes from "<string>" (Python 3.10-3.14)
+    return bool(type(x).__dataclass_params__.eq and code is not None and code.co_filename == "<string>")
 
 
 def _compare_numbers(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:

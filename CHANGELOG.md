@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- A dataclass that defines its own `__eq__` is compared with it again (0.5.1 compared every dataclass field by field, so fields the class ignores on purpose made results differ).
+- Sizes fixed with `Literal` in shape hints are kept: `np.ndarray[tuple[int, Literal[3]], ...]` always has 3 columns (0.5.2 picked a random width, so a port expecting 3 columns failed).
+- Comparing large sets of numbers that differ only by rounding is fast again (pairs in sorted order instead of a general matching).
+
 ## 0.5.2 (bug fixes)
 - Dicts with NaN keys no longer fail by mistake. NaN != NaN, so a NaN key created by the implementation (for example converted back from Rust) never counted as the same key as the reference's NaN key. With `equal_nan=True` (the default), NaN keys are now matched by their values; the other keys must still be identical.
 - Sets are compared element by element when they differ: tuples holding NaN no longer fail with `equal_nan=True`, and float elements use the tolerance (`{0.1 + 0.2}` matches `{0.3}`). Elements are paired one-to-one.
