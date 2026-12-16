@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- Tested on Python 3.14 (CI now runs 3.10, 3.12, 3.13 and 3.14).
+- The Rust example uses PyO3 0.30.
+- CI and release workflows use the current major versions of the GitHub actions (Node 24).
+- PyPI metadata lists the supported Python versions.
+
 ## 0.4.2 (bug fixes)
 - **Fixed a false PASS:** required keyword-only parameters (`def f(x, *, k)`) were never generated, so both sides raised `TypeError` and the check passed without comparing anything. They are now generated, passed as keyword arguments, and shrunk.
 - Reports now warn when nothing was compared: no cases, or every case raised an exception in both implementations (`Report.warnings`, also in Markdown and JSON).

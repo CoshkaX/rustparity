@@ -13,6 +13,11 @@ license-files = ["LICENSE"]
 keywords = ["rust", "pyo3", "maturin", "differential-testing", "parity", "benchmark", "numpy", "pytest"]
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Rust",
     "Topic :: Software Development :: Testing",
     "Framework :: Pytest",
