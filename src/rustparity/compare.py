@@ -276,6 +276,8 @@ def _compare_numbers(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | 
         return Difference(path, "NaN mismatch", e, a)
     if math.isinf(fe) or math.isinf(fa):
         return None if fe == fa else Difference(path, "infinity mismatch", e, a)
+    if tol.strict_types and fe == 0.0 and fa == 0.0 and math.copysign(1.0, fe) != math.copysign(1.0, fa):
+        return Difference(path, "signed zero mismatch", e, a)
     # numpy-style asymmetric check: |a - e| <= atol + rtol * |e|
     if abs(fa - fe) <= tol.atol + tol.rtol * abs(fe):
         return None
