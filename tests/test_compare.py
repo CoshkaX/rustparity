@@ -93,3 +93,17 @@ def test_cupy_array():
 def test_math_isclose_consistency():
     assert compare(1e300, 1e300 * (1 + 1e-9)) is None
     assert not math.isnan(1.0)
+
+
+def test_signed_zero_strict_types():
+    strict = Tolerance(strict_types=True)
+    assert compare(-0.0, 0.0, strict) is not None
+    assert compare(0.0, -0.0, strict) is not None
+    assert compare(-0.0, -0.0, strict) is None
+    assert compare(0.0, 0.0, strict) is None
+    assert compare([-0.0], [0.0], strict).path == "$[0]"
+
+
+def test_signed_zero_default_unchanged():
+    assert compare(-0.0, 0.0) is None
+    assert compare([-0.0], [0.0]) is None
