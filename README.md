@@ -276,6 +276,14 @@ pip install maturin && maturin develop --release
 python parity_check.py
 ```
 
+## Bugs found with rustparity
+
+Bugs that rustparity found in real projects and that were reported upstream with a fix:
+
+| Project | What rustparity found | Fix |
+|---|---|---|
+| [jellyfish](https://codeberg.org/jpt/jellyfish) 1.3.0 | The Rust `match_rating_codex` / `match_rating_comparison` counted lengths in bytes instead of characters, so non-ASCII names got repeated letters (`Łódź` → `ŁÓDÓDŹ`) and `Dvořák` vs `Dvorak` returned `None`. Spaces also ended up in the codex (`Ann Lee` → `AN L`). | [PR #241](https://codeberg.org/jpt/jellyfish/pulls/241) (open) |
+
 ## Roadmap
 
 - Size-scaling for set and dataclass arguments in `scale`
