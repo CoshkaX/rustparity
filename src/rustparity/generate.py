@@ -431,7 +431,8 @@ def _param_plan(fn: Callable, stub: Any = None, provided: Any = ()) -> list[tupl
                               "Pass `inputs=` or `strategies=`, or `stub=` with the path of a .pyi file.")
     unknown = provided - {n for n, *_ in params}
     if unknown:
-        raise ValueError(f"{_fn_name(fn)}: `strategies=` names parameters it does not have: {sorted(unknown)}")
+        raise ValueError(f"{_fn_name(fn)}: `strategies=` names parameters it does not have: {sorted(unknown)} "
+                         f"(its parameters: {[n for n, *_ in params]})")
     for n, k, _h, req in params:
         if n in provided and not req and k == inspect.Parameter.POSITIONAL_ONLY:
             raise ValueError(f"{_fn_name(fn)}: cannot pass the optional positional-only parameter {n!r} "
@@ -468,6 +469,9 @@ def cases_from_signature(fn: Callable, n: int, seed: int = 0, config: GenConfig 
         (one list per name, all the same length; case ``i`` uses item ``i % len``).
     """
     provided = provided or {}
+    empty = [name for name, values in provided.items() if not values]
+    if empty and n > 0:
+        raise ValueError(f"no values given for {empty}")
     plan = _param_plan(fn, stub, provided)
     gen = Generator(seed, config)
     P = inspect.Parameter

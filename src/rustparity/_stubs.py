@@ -85,51 +85,98 @@ def candidate_stubs(fn: Callable) -> list[Path]:
     return found
 
 
-def _namespace(tree: ast.Module, stub: Path, runtime_module: Any) -> dict[str, Any]:
-    ns: dict[str, Any] = dict(vars(builtins))
-    ns.update({k: getattr(typing, k) for k in typing.__all__})
-    ns.update({k: getattr(collections.abc, k) for k in collections.abc.__all__})
-    ns["typing"] = typing
-    package = getattr(runtime_module, "__package__", None) or getattr(runtime_module, "__name__", None)
-    for node in tree.body:
-        try:
-            if isinstance(node, ast.Import):
-                for a in node.names:
-                    mod = importlib.import_module(a.name)
-                    if a.asname:
-                        ns[a.asname] = mod
-                    else:
-                        top = a.name.split(".")[0]
-                        ns[top] = importlib.import_module(top)
-            elif isinstance(node, ast.ImportFrom):
-                if node.module == "__future__":
+class _LazyNames(dict):
+    """Names visible in a stub, resolved only when an annotation uses them.
+
+    A stub often imports far more than one function needs (numpy's imports dozens of modules);
+    importing only what the evaluated annotations refer to keeps this fast and free of side effects.
+    """
+
+    def __init__(self, tree: ast.Module, stub: Path, runtime_module: Any):
+        super().__init__()
+        self.stub, self.runtime_module = stub, runtime_module
+        self.package = (getattr(runtime_module, "__package__", None)
+                        or getattr(runtime_module, "__name__", None))
+        self.bindings: dict[str, ast.stmt] = {}
+        for node in tree.body:  # the last binding of a name wins, as when a module runs
+            for name in _bound_names(node):
+                self.bindings[name] = node
+        self.resolving: set[str] = set()
+
+    def __missing__(self, name: str) -> Any:
+        node = self.bindings.get(name)
+        if node is not None and name not in self.resolving:
+            self.resolving.add(name)
+            try:
+                value = self._resolve(name, node)
+            except Exception:  # noqa: BLE001 - fall back to the defaults below
+                value = _UNRESOLVED
+            finally:
+                self.resolving.discard(name)
+            if value is not _UNRESOLVED:
+                self[name] = value
+                return value
+        if name == "typing":
+            return typing
+        if name in typing.__all__:
+            return getattr(typing, name)
+        if name in collections.abc.__all__:
+            return getattr(collections.abc, name)
+        raise KeyError(name)
+
+    def _eval(self, expr: ast.expr) -> Any:
+        return eval(compile(ast.Expression(expr), str(self.stub), "eval"), _BUILTINS, self)
+
+    def _resolve(self, name: str, node: ast.stmt) -> Any:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname == name:
+                    return importlib.import_module(a.name)
+                if a.asname is None and a.name.split(".")[0] == name:
+                    importlib.import_module(a.name)  # `import numpy.typing` also binds numpy
+                    return importlib.import_module(name)
+        if isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                if (a.asname or a.name) != name:
                     continue
-                name = "." * node.level + (node.module or "")
-                if node.module in ("typing_extensions",):
-                    try:
-                        mod = importlib.import_module(name)
-                    except ImportError:
-                        mod = typing
-                else:
-                    mod = importlib.import_module(name, package if node.level else None)
-                for a in node.names:
-                    if a.name == "*":
-                        continue
-                    if hasattr(mod, a.name):
-                        ns[a.asname or a.name] = getattr(mod, a.name)
-            elif isinstance(node, ast.ClassDef) and runtime_module is not None:
-                if hasattr(runtime_module, node.name):  # a class the stub declares: use the real one
-                    ns[node.name] = getattr(runtime_module, node.name)
-            elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                ns[node.targets[0].id] = eval(compile(ast.Expression(node.value), str(stub), "eval"), ns)
-            elif (isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
-                  and node.value is not None):
-                ns[node.target.id] = eval(compile(ast.Expression(node.value), str(stub), "eval"), ns)
-            elif sys.version_info >= (3, 12) and isinstance(node, ast.TypeAlias) and not node.type_params:
-                ns[node.name.id] = eval(compile(ast.Expression(node.value), str(stub), "eval"), ns)
-        except Exception:  # noqa: BLE001 - an unusable line only matters if a parameter needs it
-            continue
-    return ns
+                module = "." * node.level + (node.module or "")
+                try:
+                    mod = importlib.import_module(module, self.package if node.level else None)
+                except ImportError:
+                    if node.module != "typing_extensions":
+                        raise
+                    mod = typing
+                try:
+                    return getattr(mod, a.name)
+                except AttributeError:  # `from pkg import submodule`
+                    return importlib.import_module(f"{mod.__name__}.{a.name}")
+        if isinstance(node, ast.ClassDef):  # a class the stub declares: use the real one
+            return getattr(self.runtime_module, name)
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            return self._eval(node.value)
+        if sys.version_info >= (3, 12) and isinstance(node, ast.TypeAlias) and not node.type_params:
+            return self._eval(node.value)
+        return _UNRESOLVED
+
+
+_UNRESOLVED = object()
+_BUILTINS = {"__builtins__": builtins}
+
+
+def _bound_names(node: ast.stmt) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [a.asname or a.name.split(".")[0] for a in node.names]
+    if isinstance(node, ast.ImportFrom):
+        return [] if node.module == "__future__" else [a.asname or a.name for a in node.names if a.name != "*"]
+    if isinstance(node, ast.ClassDef):
+        return [node.name]
+    if isinstance(node, ast.Assign):
+        return [t.id for t in node.targets if isinstance(t, ast.Name)]
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return [node.target.id]
+    if sys.version_info >= (3, 12) and isinstance(node, ast.TypeAlias):
+        return [node.name.id]
+    return []
 
 
 def _find_def(tree: ast.Module, qualname: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
@@ -194,12 +241,12 @@ def stub_params(fn: Callable, stub: str | Path | None = None) -> tuple[Path, lis
         runtime_module = sys.modules.get(getattr(fn, "__module__", "") or "")
         if runtime_module is None and inspect.ismodule(getattr(fn, "__self__", None)):
             runtime_module = fn.__self__
-        ns = _namespace(tree, path, runtime_module)
+        ns = _LazyNames(tree, path, runtime_module)
         return path, _params(node, ns, fn, path)
     return None
 
 
-def _params(node: ast.FunctionDef | ast.AsyncFunctionDef, ns: dict, fn: Callable, path: Path) -> list[StubParam]:
+def _params(node: ast.FunctionDef | ast.AsyncFunctionDef, ns: _LazyNames, fn: Callable, path: Path) -> list[StubParam]:
     a = node.args
     positional = [*a.posonlyargs, *a.args]
     n_required_pos = len(positional) - len(a.defaults)
@@ -216,7 +263,7 @@ def _params(node: ast.FunctionDef | ast.AsyncFunctionDef, ns: dict, fn: Callable
     return out
 
 
-def _eval(annotation: ast.expr | None, ns: dict, path: Path) -> Any:
+def _eval(annotation: ast.expr | None, ns: _LazyNames, path: Path) -> Any:
     if annotation is None:
         return _MISSING
     expr = annotation
@@ -226,7 +273,7 @@ def _eval(annotation: ast.expr | None, ns: dict, path: Path) -> Any:
         except SyntaxError:
             raise StubError(f"{path.name}: cannot parse the annotation {annotation.value!r}") from None
     try:
-        return eval(compile(ast.Expression(expr), str(path), "eval"), ns)
+        return ns._eval(expr)
     except Exception as exc:  # noqa: BLE001
         raise StubError(f"{path.name}: cannot evaluate the annotation {ast.unparse(expr)!r} "
                         f"({type(exc).__name__}: {exc})") from None

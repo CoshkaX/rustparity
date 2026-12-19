@@ -39,7 +39,8 @@ class Mismatch:
             head += f"  (shrunk from {_trim(repr(self.original))})"
         text = f"{head}\n  {self.kind}: {self.detail}"
         if self.similar:
-            text += f"\n  (+{self.similar} more failing {_inputs(self.similar)} with the same kind of difference)"
+            same = "the same kind of difference" if self.kind == "value" else "the same result"
+            text += f"\n  (+{self.similar} more failing {_inputs(self.similar)} with {same})"
         return text
 
 
@@ -54,8 +55,37 @@ _NUMBER = re.compile(r"(?<![A-Za-z0-9_.])[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?"
 
 def _group_key(diff: Difference) -> str:
     """What two value differences must share to be listed as one: the place in the result
-    (indexes and keys ignored) and the reason (numbers ignored)."""
-    return f"{_PATH_INDEX.sub('[*]', diff.path)}|{_NUMBER.sub('#', diff.reason)}"
+    (indexes and keys ignored), the reason (numbers ignored) and, for text, how it differs."""
+    key = f"{_PATH_INDEX.sub('[*]', diff.path)}|{_NUMBER.sub('#', diff.reason)}"
+    e, a = diff.expected, diff.actual
+    if isinstance(e, (bytes, bytearray)) and isinstance(a, (bytes, bytearray)):
+        e, a = bytes(e).decode("latin-1"), bytes(a).decode("latin-1")
+    if isinstance(e, str) and isinstance(a, str):
+        key += "|" + _text_change(e, a)
+    return key
+
+
+def _text_change(e: str, a: str) -> str:
+    """Where two texts first differ and how: the text just before the change, what the
+    expected text has there and what the actual has, with numbers ignored. Texts that differ
+    only in how numbers are written (6.1e-05 vs 0.000061) give the same answer."""
+    e, a = _NUMBER.sub("#", e), _NUMBER.sub("#", a)
+    if e == a:
+        return "numbers written differently"
+    start = 0
+    limit = min(len(e), len(a))
+    while start < limit and e[start] == a[start]:
+        start += 1
+    end = 0
+    while end < limit - start and e[-1 - end] == a[-1 - end]:
+        end += 1
+    if end == 0 and start in (len(e), len(a)):
+        before = "<end of text>"  # e.g. a missing final newline, whatever the text was
+    elif start == 0:
+        before = "<start of text>"
+    else:
+        before = e[max(0, start - 12):start]
+    return repr((before, e[start:len(e) - end][:20], a[start:len(a) - end][:20]))
 
 
 def _md(s: str) -> str:
@@ -193,7 +223,8 @@ class Report:
                 if m.original is not None:
                     lines.append(f"  - shrunk from `{_md(_trim(repr(m.original)))}`")
                 if m.similar:
-                    lines.append(f"  - +{m.similar} more failing {_inputs(m.similar)} with the same kind of difference")
+                    same = "the same kind of difference" if m.kind == "value" else "the same result"
+                    lines.append(f"  - +{m.similar} more failing {_inputs(m.similar)} with {same}")
                 lines.append("")
                 lines.append("  ```")
                 lines += ["  " + ln for ln in m.detail.splitlines()]
@@ -412,7 +443,7 @@ def check(
     report = Report(_name(ref), _name(impl))
     ok_cases: list[Case] = []
     seen: set[tuple[str, str]] = set()
-    shown_details: set[tuple[str, str]] = set()  # (kind, detail) of reported failures
+    shown_details: dict[tuple[str, str], Mismatch] = {}  # (kind, detail) of reported failures
     shrink_budget = 3 * max_reported
 
     groups: dict[str, Mismatch] = {}  # group key -> the reported mismatch it is counted under
@@ -437,7 +468,9 @@ def check(
         seen.add((repr(case), mismatch.kind))
         group_key_before = mismatch.group
         if mismatch.kind != "value" and (mismatch.kind, mismatch.detail) in shown_details:
-            continue  # e.g. the same "ref raised X, impl raised Y" again: counted, not listed twice
+            # e.g. the same "ref raised X, impl raised Y" again: counted under the listed one
+            shown_details[(mismatch.kind, mismatch.detail)].similar += 1
+            continue
         if shrink and shrink_budget <= 0 and any(m.kind == mismatch.kind for m in report.mismatches):
             continue  # out of shrink budget: don't add long unshrunk inputs of a kind already shown
         if shrink and shrink_budget > 0:
@@ -461,6 +494,7 @@ def check(
                     shrunk.original = case
                     mismatch = shrunk
         if mismatch.kind != "value" and (mismatch.kind, mismatch.detail) in shown_details:
+            shown_details[(mismatch.kind, mismatch.detail)].similar += 1
             continue
         if group_mismatches and mismatch.group:
             if mismatch.group in groups:  # the shrunk input differs like one already listed
@@ -469,7 +503,7 @@ def check(
             groups[mismatch.group] = mismatch
             if group_key_before and group_key_before != mismatch.group:
                 groups.setdefault(group_key_before, mismatch)
-        shown_details.add((mismatch.kind, mismatch.detail))
+        shown_details[(mismatch.kind, mismatch.detail)] = mismatch
         report.mismatches.append(mismatch)
 
     if bench and ok_cases:
@@ -509,12 +543,18 @@ def _generate_cases(ref: Callable, impl: Callable, n: int, seed: int, config: Ge
     """Cases from ``ref``'s type hints; if ``ref`` has none usable, from ``impl``'s (or its stub)."""
     try:
         return list(cases_from_signature(ref, n, seed, config, stub=stub, provided=provided))
-    except GenerationError as first:
-        if impl is ref:
+    except (GenerationError, ValueError) as first:
+        # e.g. no hints on ref, or `strategies=` uses impl's parameter names
+        # (json.loads(s) vs jiter.from_json(json_data)); required arguments go by position
+        if impl is ref or (isinstance(first, ValueError) and not isinstance(first, GenerationError)
+                           and "names parameters" not in str(first)):
             raise
         try:
             return list(cases_from_signature(impl, n, seed, config, stub=stub, provided=provided))
-        except (GenerationError, ValueError):
+        except (GenerationError, ValueError) as second:
+            if "names parameters" in str(first) and "names parameters" in str(second):
+                raise ValueError(f"`strategies=` names parameters that neither function has: {first}; "
+                                 f"{second}") from None
             raise first from None
 
 

@@ -7,7 +7,7 @@ from typing import Any
 
 def is_strategy(obj: Any) -> bool:
     """True for a Hypothesis strategy, without importing Hypothesis when it is not in use."""
-    if not type(obj).__module__.startswith("hypothesis"):
+    if not str(getattr(type(obj), "__module__", "") or "").startswith("hypothesis"):
         return False
     try:
         from hypothesis.strategies import SearchStrategy

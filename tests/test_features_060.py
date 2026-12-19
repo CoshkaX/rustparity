@@ -227,6 +227,11 @@ def test_strategy_argument_errors():
         return x
     with pytest.raises(ValueError, match="does not have"):
         check(f, f, strategies={"y": st.integers()})
+
+    def g(z: int) -> int:
+        return z
+    with pytest.raises(ValueError, match="neither function has"):
+        check(f, g, strategies={"y": st.integers()})
     with pytest.raises(TypeError, match="not a Hypothesis strategy"):
         check(f, f, strategies={"x": [1, 2]})
     with pytest.raises(ValueError, match="either"):
@@ -271,7 +276,7 @@ def test_group_count_in_json_and_markdown():
     assert "same kind of difference" in r.to_markdown()
 
 
-def test_exception_mismatches_are_not_grouped_by_value_rules():
+def test_same_exception_mismatches_are_counted_under_one_entry():
     def ref(x: int) -> int:
         if x < 0:
             raise ValueError("neg")
@@ -283,7 +288,12 @@ def test_exception_mismatches_are_not_grouped_by_value_rules():
         return x
 
     r = check(ref, impl, n=100, bench=False)
-    assert len(r.mismatches) == 1 and r.mismatches[0].kind == "exception" and r.mismatches[0].similar == 0
+    assert len(r.mismatches) == 1 and r.mismatches[0].kind == "exception"
+    # the other inputs with the same exceptions are counted under the listed one
+    distinct_failing = {repr(c) for c in cases_from_signature(ref, 100, 0) if c.args[0] < 0}
+    # all but the listed input (and its shrunk form, when that input also came up on its own)
+    assert len(distinct_failing) - 2 <= r.mismatches[0].similar <= len(distinct_failing) - 1
+    assert "more failing inputs with the same result" in str(r)
 
 
 def test_strategy_inputs_inside_a_hypothesis_test_give_a_clear_error():
@@ -476,3 +486,53 @@ def test_union_skips_members_without_a_generator():
     assert all(g.value(Optional[memoryview]) is None for _ in range(20))
     with pytest.raises(GenerationError, match="any member"):
         g.value(Union[memoryview, object])
+
+
+def test_stub_imports_only_what_the_annotations_need(make_module, tmp_path):
+    (tmp_path / "m060_heavy.py").write_text("import sys\nsys.modules['m060_heavy_ran'] = True\nX = int\n")
+    stub = ("import m060_heavy\nfrom m060_heavy import X\nimport json as _json\n"
+            "def f(a: int) -> int: ...\ndef g(a: X) -> int: ...\n")
+    mod = make_module("m060o", "def f(a):\n    return a\ndef g(a):\n    return a\n", stub)
+    list(cases_from_signature(mod.f, 3))
+    assert "m060_heavy_ran" not in sys.modules  # not needed for f's annotations
+    assert all(isinstance(c.args[0], int) for c in cases_from_signature(mod.g, 3))
+    assert "m060_heavy_ran" in sys.modules
+    sys.modules.pop("m060_heavy_ran"), sys.modules.pop("m060_heavy")
+
+
+def test_strategies_may_use_the_implementations_parameter_names():
+    # tomllib.loads(s) vs rtoml.loads(toml), json.loads(s) vs jiter.from_json(json_data)
+    def ref(s: str) -> int:
+        return len(s)
+
+    def impl(toml):
+        return len(toml)
+
+    r = check(ref, impl, strategies={"toml": st.text(max_size=5)}, n=20, bench=False)
+    assert r.ok and r.n_cases == 20
+
+
+def test_text_results_are_grouped_by_how_they_differ():
+    # one entry per kind of text change (from testing markdown-it-pyrs and orjson)
+    def ref(xs: list[int]) -> str:
+        return "<p>" + ",".join(map(str, xs)) + "</p>"
+
+    def impl(xs: list[int]) -> str:
+        out = ref(xs)
+        if len(xs) > 3:
+            return out + "\n"  # a missing/extra final newline
+        if len(xs) == 2:
+            return out.replace("<p>", "<P>")  # a different change
+        return out
+
+    r = check(ref, impl, n=300, bench=False)
+    assert len(r.mismatches) == 2, [m.detail for m in r.mismatches]
+    assert all(m.similar > 0 for m in r.mismatches)
+
+    def fmt(x: float) -> str:
+        return repr(x)
+
+    def fmt2(x: float) -> str:
+        return f"{x:.17g}" if x == x and abs(x) != float("inf") else repr(x)
+    r = check(fmt, fmt2, n=300, bench=False)  # numbers written differently: one entry
+    assert len(r.mismatches) <= 1

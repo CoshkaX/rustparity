@@ -128,7 +128,7 @@ A failing input found among random cases is often long and noisy. rustparity aut
 
 Pass `shrink=False` to turn this off.
 
-Failures that differ in the same way are listed once. Two failures count as the same when the difference is at the same place in the result (list indexes and dict keys ignored) and has the same reason (numbers ignored), so a port that turns every `NaN` into `None` gives one entry instead of five:
+Failures that differ in the same way are listed once. Two failures count as the same when the difference is at the same place in the result (list indexes and dict keys ignored) and has the same reason (numbers ignored); for text results, the change itself must match too (an extra final newline is one kind, a missing `<em>` another). So a port that turns every `NaN` into `None` gives one entry instead of five:
 
 ```
 [FAIL] my_ext.clean vs reference.clean: 174/200 cases match
