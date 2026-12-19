@@ -115,6 +115,7 @@ class Report:
     thread_mismatches: list[Mismatch] = field(default_factory=list)
     gil_enabled: bool | None = None
     log_path: str | None = None
+    unit: str = "cases"  # what n_cases counts ("sequences" for check_class)
 
     @property
     def ok(self) -> bool:
@@ -151,9 +152,9 @@ class Report:
     def __str__(self) -> str:
         status = "PASS" if self.ok else "FAIL"
         lines = [f"[{status}] {self.impl_name} vs {self.ref_name}: "
-                 f"{self.n_cases - self.n_mismatches}/{self.n_cases} cases match"]
+                 f"{self.n_cases - self.n_mismatches}/{self.n_cases} {self.unit} match"]
         if self.speedup is not None:
-            lines.append(f"  time over {self.n_timed} cases: ref {self.ref_seconds * 1e3:.3f} ms, "
+            lines.append(f"  time over {self.n_timed} {self.unit}: ref {self.ref_seconds * 1e3:.3f} ms, "
                          f"impl {self.impl_seconds * 1e3:.3f} ms -> {self.speedup:.2f}x")
         if self.n_both_raised and self.n_both_raised < self.n_cases:
             lines.append(f"  ({self.n_both_raised} of these raised the same exception in both)")
@@ -205,7 +206,7 @@ class Report:
         """Markdown summary for PR comments and GitHub Actions job summaries."""
         icon = "✅" if self.ok else "❌"
         lines = [f"### {icon} `{self.impl_name}` vs `{self.ref_name}`", "",
-                 "| cases | matching | mismatches | ref time | impl time | speedup |",
+                 f"| {self.unit} | matching | mismatches | ref time | impl time | speedup |",
                  "|---:|---:|---:|---:|---:|---:|"]
         if self.speedup is not None:
             times = f"{self.ref_seconds * 1e3:.3f} ms | {self.impl_seconds * 1e3:.3f} ms | **{self.speedup:.2f}x**"
@@ -253,9 +254,19 @@ _NONE = _NoMismatch()
 def _judge(ref: Callable, impl: Callable, case: Case, tol: Tolerance, exceptions: str,
            mutation: bool = True, invoker: Invoker | None = None) -> tuple[Mismatch | None, bool]:
     """Run both implementations on one case. Returns (mismatch or None, both returned normally)."""
-    r_ok, r_val, r_args, r_kw = _call(ref, case, invoker)
-    i_ok, i_val, i_args, i_kw = _call(impl, case, invoker)
+    return _verdict(ref, case, _call(ref, case, invoker), _call(impl, case, invoker), tol, exceptions, mutation)
+
+
+def _verdict(ref: Callable, case: Case, r_res: tuple[bool, Any, tuple, dict], i_res: tuple[bool, Any, tuple, dict],
+             tol: Tolerance, exceptions: str, mutation: bool = True,
+             same: Callable[[Any, Any], bool] | None = None) -> tuple[Mismatch | None, bool]:
+    """Judge two results of :func:`_call`. ``same(r_val, i_val)`` can declare a pair equal before
+    comparing (e.g. two methods that both return their own object)."""
+    r_ok, r_val, r_args, r_kw = r_res
+    i_ok, i_val, i_args, i_kw = i_res
     if r_ok and i_ok:
+        if same is not None and same(r_val, i_val):
+            r_val = i_val = None
         try:
             diff: Difference | None = compare(r_val, i_val, tol)
         except Exception as exc:  # noqa: BLE001 - a result rustparity cannot compare is a finding, not a crash

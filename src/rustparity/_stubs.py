@@ -50,12 +50,23 @@ def _module_file(name: str) -> Path | None:
     return Path(file)
 
 
+def _module_name(fn: Callable) -> str | None:
+    """Module that defines ``fn``: its __module__, or for compiled functions and methods (which
+    may not have one) the module they are bound to, or the module of their object's class."""
+    module = getattr(fn, "__module__", None)
+    if isinstance(module, str) and module:
+        return module
+    owner = getattr(fn, "__self__", None)
+    if inspect.ismodule(owner):  # PyO3 functions: __self__ is the module
+        return owner.__name__
+    klass = getattr(fn, "__objclass__", None) or (type(owner) if owner is not None else None)
+    module = getattr(klass, "__module__", None)
+    return module if isinstance(module, str) and module else None
+
+
 def candidate_stubs(fn: Callable) -> list[Path]:
     """Stub files that may describe ``fn``, most specific first (only existing files)."""
-    module = getattr(fn, "__module__", None)
-    if not isinstance(module, str) or not module:
-        self_mod = getattr(fn, "__self__", None)  # PyO3 functions: __self__ is the module
-        module = getattr(self_mod, "__name__", None) if inspect.ismodule(self_mod) else None
+    module = _module_name(fn)
     if not module:
         return []
     found: list[Path] = []
@@ -228,9 +239,13 @@ def stub_params(fn: Callable, stub: str | Path | None = None) -> tuple[Path, lis
             tree = _parse(str(path), path.stat().st_mtime_ns)
         except (OSError, SyntaxError, ValueError):
             continue
-        defs = _find_def(tree, qualname)
-        if not defs and "." in qualname:  # e.g. a method looked up by its plain name in a flat stub
-            defs = _find_def(tree, qualname.rsplit(".", 1)[1])
+        is_class = isinstance(fn, type)
+        if is_class:  # a class: its constructor, __init__ or else __new__, without self / cls
+            defs = _find_def(tree, qualname + ".__init__") or _find_def(tree, qualname + ".__new__")
+        else:
+            defs = _find_def(tree, qualname)
+            if not defs and "." in qualname:  # e.g. a method looked up by its plain name in a flat stub
+                defs = _find_def(tree, qualname.rsplit(".", 1)[1])
         if not defs:
             continue
         plain = [d for d in defs if not _is_overload(d)]
@@ -238,15 +253,16 @@ def stub_params(fn: Callable, stub: str | Path | None = None) -> tuple[Path, lis
             raise StubError(f"{path.name}: {qualname} has only @overload signatures; pass `inputs=` "
                             "or `strategies=`")
         node = plain[-1]
-        runtime_module = sys.modules.get(getattr(fn, "__module__", "") or "")
+        runtime_module = sys.modules.get(_module_name(fn) or "")
         if runtime_module is None and inspect.ismodule(getattr(fn, "__self__", None)):
             runtime_module = fn.__self__
         ns = _LazyNames(tree, path, runtime_module)
-        return path, _params(node, ns, fn, path)
+        return path, _params(node, ns, fn, path, drop_first=is_class)
     return None
 
 
-def _params(node: ast.FunctionDef | ast.AsyncFunctionDef, ns: _LazyNames, fn: Callable, path: Path) -> list[StubParam]:
+def _params(node: ast.FunctionDef | ast.AsyncFunctionDef, ns: _LazyNames, fn: Callable, path: Path,
+            drop_first: bool = False) -> list[StubParam]:
     a = node.args
     positional = [*a.posonlyargs, *a.args]
     n_required_pos = len(positional) - len(a.defaults)
@@ -258,8 +274,8 @@ def _params(node: ast.FunctionDef | ast.AsyncFunctionDef, ns: _LazyNames, fn: Ca
     for arg, default in zip(a.kwonlyargs, a.kw_defaults):
         out.append(StubParam(arg.arg, P.KEYWORD_ONLY, _eval(arg.annotation, ns, path), default is None))
     bound = getattr(fn, "__self__", None)
-    if out and out[0].name in ("self", "cls") and bound is not None and not inspect.ismodule(bound):
-        out = out[1:]  # bound method: the stub lists self, the callable does not take it
+    if out and out[0].name in ("self", "cls") and (drop_first or (bound is not None and not inspect.ismodule(bound))):
+        out = out[1:]  # a constructor or bound method: the stub lists self / cls, the call does not pass it
     return out
 
 

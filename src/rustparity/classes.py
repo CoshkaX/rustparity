@@ -1,0 +1,425 @@
+"""Compare a Python class with its port (for example a ``#[pyclass]``) through random sequences of
+method calls on one object of each.
+
+Each sequence builds one object of each class with the same constructor arguments, then calls the
+same randomly chosen methods with the same random arguments on both. After every call the results,
+the exceptions, in-place changes to the arguments and the objects' public state are compared. A
+failing sequence is shrunk: calls that are not needed to reproduce the failure are dropped and the
+remaining arguments are simplified.
+"""
+
+from __future__ import annotations
+
+import copy
+import inspect
+import time
+import types
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable
+
+from ._errors import is_result
+from ._hypothesis import draw, is_strategy
+from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
+from .compare import Difference, Tolerance, _field_names, compare
+from .generate import Case, GenConfig, GenerationError, Generator, _case_from_plan, _param_plan
+from .runner import Mismatch, Report, _copy_inputs, _name, _to_case, _verdict
+from .shrink import shrink_case
+
+INIT = "__init__"
+
+
+@dataclass
+class Step:
+    """One call in a sequence: the constructor (``name == "__init__"``) or a method."""
+
+    name: str
+    case: Case
+
+
+@dataclass
+class CallSequence:
+    """The calls of one sequence; shown as ``Counter(3).add(5).total()``."""
+
+    cls_name: str
+    steps: list[Step] = field(default_factory=list)
+
+    def __repr__(self) -> str:
+        if not self.steps:
+            return f"{self.cls_name}()"
+        init, *calls = self.steps
+        return self.cls_name + _call_args(init.case) + "".join(f".{s.name}{_call_args(s.case)}" for s in calls)
+
+
+def _call_args(case: Case) -> str:
+    parts = [repr(a) for a in case.args] + [f"{k}={v!r}" for k, v in case.kwargs.items()]
+    return f"({', '.join(parts)})"
+
+
+class _Probe:
+    """Stand-in ``self`` for reading a method's signature without making an object."""
+
+
+def public_methods(ref_cls: type, impl_cls: type) -> tuple[list[str], list[str]]:
+    """Public methods of ``ref_cls`` that ``impl_cls`` also has, and those it lacks."""
+    shared, missing = [], []
+    for name in dir(ref_cls):
+        if name.startswith("_"):
+            continue
+        attr = inspect.getattr_static(ref_cls, name)
+        if isinstance(attr, property) or type(attr).__name__ in ("getset_descriptor", "member_descriptor"):
+            continue  # data, compared as state
+        if not callable(getattr(ref_cls, name, None)):
+            continue
+        (shared if hasattr(impl_cls, name) else missing).append(name)
+    return shared, missing
+
+
+def _signature_target(cls: type, name: str) -> Callable:
+    """Something whose signature is the method's without ``self``."""
+    static = inspect.getattr_static(cls, name)
+    if isinstance(static, (staticmethod, classmethod)):
+        return getattr(cls, name)
+    return types.MethodType(getattr(cls, name), _Probe())
+
+
+def _plan(targets: list[Callable], stub: Any, provided: Iterable[str]) -> list:
+    """The parameter plan of the first target that has usable hints (ref first, then impl)."""
+    first: Exception | None = None
+    for target in targets:
+        try:
+            return _param_plan(target, stub, provided)
+        except (GenerationError, ValueError) as exc:
+            if first is None:
+                first = exc
+    assert first is not None
+    raise first
+
+
+def check_class(
+    ref_cls: type,
+    impl_cls: type,
+    *,
+    n: int = 100,
+    steps: int = 20,
+    seed: int = 0,
+    methods: Iterable[str] | None = None,
+    exclude: Iterable[str] = (),
+    init: Iterable[Any] | None = None,
+    strategies: dict[str, dict[str, Any]] | None = None,
+    rtol: float = 1e-7,
+    atol: float = 0.0,
+    equal_nan: bool = True,
+    strict_types: bool = False,
+    exceptions: str = "type",
+    compare_state: bool = True,
+    check_mutation: bool = True,
+    shrink: bool = True,
+    max_reported: int = 5,
+    bench: bool = True,
+    bench_repeat: int = 5,
+    gen_config: GenConfig | None = None,
+    stub: Any = None,
+    run_async: bool | None = None,
+    max_items: int = DEFAULT_MAX_ITEMS,
+) -> Report:
+    """Compare ``impl_cls`` against ``ref_cls`` with ``n`` random sequences of ``steps`` method calls.
+
+    methods: the methods to call; by default every public method of ``ref_cls`` that ``impl_cls``
+        also has (minus ``exclude``). Arguments are generated from the methods' type hints, or from
+        the implementation's or a ``.pyi`` stub's when the reference has none.
+    init: constructor inputs to use (cycled), in the same forms as ``check``'s ``inputs``; by
+        default they are generated from the constructor's type hints.
+    strategies: Hypothesis strategies by method and parameter name, ``"__init__"`` for the
+        constructor, e.g. ``{"add": {"text": st.text()}}``.
+    compare_state: after every call, also compare the public data attributes the two objects
+        share (instance attributes, ``__slots__``, ``#[pyo3(get)]`` fields).
+    Other options work as in :func:`rustparity.check`.
+    """
+    if exceptions not in ("type", "any", "message"):
+        raise ValueError("exceptions must be 'type', 'any' or 'message'")
+    if n < 0 or steps < 0:
+        raise ValueError("n and steps must not be negative")
+    strategies = dict(strategies or {})
+    for owner, by_param in strategies.items():
+        for pname, strat in by_param.items():
+            if not is_strategy(strat):
+                raise TypeError(f"strategies[{owner!r}][{pname!r}] is not a Hypothesis strategy: {strat!r}")
+    tol = Tolerance(rtol, atol, equal_nan, strict_types)
+    report = Report(_name(ref_cls), _name(impl_cls), unit="sequences")
+
+    shared, missing = public_methods(ref_cls, impl_cls)
+    if methods is None:
+        names = [m for m in shared if m not in set(exclude)]
+        if missing:
+            report.notes.append(f"methods not in the implementation (not called): {', '.join(missing)}")
+    else:
+        names = list(methods)
+        absent = [m for m in names if not (hasattr(ref_cls, m) and hasattr(impl_cls, m))]
+        if absent:
+            raise ValueError(f"methods that the two classes do not both have: {absent}")
+    unknown = set(strategies) - set(names) - {INIT}
+    if unknown:
+        raise ValueError(f"strategies for methods that are not called: {sorted(unknown)}")
+
+    # constructor and method parameter plans
+    init_cases = [_to_case(x) for x in init] if init is not None else None
+    init_plan = None
+    if init_cases is None:
+        init_plan = _plan([ref_cls, impl_cls], stub, strategies.get(INIT, {}))
+    plans: dict[str, list] = {}
+    skipped = []
+    for name in names:
+        try:
+            plans[name] = _plan([_signature_target(ref_cls, name), _signature_target(impl_cls, name)],
+                                stub, strategies.get(name, {}))
+        except GenerationError as exc:
+            skipped.append(f"{name} ({exc})")
+    if skipped:
+        report.notes.append("methods skipped for lack of type hints: " + "; ".join(skipped))
+    callable_names = [m for m in names if m in plans]
+    if not callable_names:
+        report.notes.append("no methods to call: only the constructors and the objects' state were compared")
+
+    # values drawn from Hypothesis strategies
+    provided: dict[str, dict[str, list]] = {}
+    for owner, by_param in strategies.items():
+        if not by_param:
+            continue
+        from hypothesis import strategies as st
+        count = n if owner == INIT else max(1, n * steps)
+        rows = draw(st.fixed_dictionaries(dict(by_param)), count, seed)
+        provided[owner] = {p: [row[p] for row in rows] for p in by_param}
+
+    # the sequences, generated up front so a failing one can be replayed and shrunk
+    gen = Generator(seed, gen_config)
+    used = {name: 0 for name in callable_names}
+    sequences = []
+    for i in range(n):
+        if init_cases is not None:
+            first = init_cases[i % len(init_cases)] if init_cases else Case()
+        else:
+            first = _case_from_plan(init_plan, gen, provided.get(INIT), i)
+        seq = CallSequence(ref_cls.__name__, [Step(INIT, first)])
+        for _ in range(steps if callable_names else 0):
+            name = gen.rng.choice(callable_names)
+            seq.steps.append(Step(name, _case_from_plan(plans[name], gen, provided.get(name), used[name])))
+            used[name] += 1
+        sequences.append(seq)
+
+    if run_async is None:
+        run_async = wants_async(*(getattr(ref_cls, m) for m in callable_names),
+                                *(getattr(impl_cls, m) for m in callable_names))
+    with Invoker(run_async, max_items) as invoker:
+        runner = _Runner(ref_cls, impl_cls, tol, exceptions, check_mutation, compare_state, invoker)
+        passing = _run_all(runner, sequences, report, max_reported, shrink)
+        if bench and passing:
+            try:
+                report.ref_seconds = _time(ref_cls, passing, bench_repeat, invoker)
+                report.impl_seconds = _time(impl_cls, passing, bench_repeat, invoker)
+                report.n_timed = len(passing)
+            except BaseException as exc:  # noqa: BLE001
+                if not is_result(exc):
+                    raise
+                report.notes.append(f"benchmark skipped: a call raised {type(exc).__name__} during timing ({exc})")
+    return report
+
+
+class _Runner:
+    def __init__(self, ref_cls: type, impl_cls: type, tol: Tolerance, exceptions: str, mutation: bool,
+                 compare_state: bool, invoker: Invoker):
+        self.ref_cls, self.impl_cls, self.tol = ref_cls, impl_cls, tol
+        self.exceptions, self.mutation, self.compare_state, self.invoker = exceptions, mutation, compare_state, invoker
+
+    def _call(self, fn: Callable, case: Case, obj: Any = None, construct: bool = False) -> tuple[bool, Any, tuple, dict]:
+        args, kwargs = _copy_inputs(case)
+        try:
+            if construct:
+                value = fn(*args, **kwargs)  # the object itself: never consumed, even if iterable
+            elif self.invoker.run_async:
+                value = self.invoker(fn, args, kwargs)
+            else:
+                value = fn(*args, **kwargs)
+                if value is not obj:  # a method returning its own object (chaining) keeps it as is
+                    value = self.invoker.process(value)
+            return True, value, args, kwargs
+        except BaseException as exc:  # noqa: BLE001 - Rust panics are BaseExceptions
+            if not is_result(exc):
+                raise
+            return False, exc, args, kwargs
+
+    def run(self, seq: CallSequence) -> tuple[Mismatch | None, bool]:
+        """Replay ``seq``. Returns (the first mismatch, with the sequence cut after the failing call,
+        or None; whether both constructors returned an object)."""
+        init = seq.steps[0]
+        r_res = self._call(self.ref_cls, init.case, construct=True)
+        i_res = self._call(self.impl_cls, init.case, construct=True)
+        if not (r_res[0] and i_res[0]):
+            m, _ = _verdict(self.ref_cls, init.case, r_res, i_res, self.tol, self.exceptions, False)
+            if m is None:
+                return None, False  # both constructors raised the same way
+            return self._fail(seq, 0, m.kind, f"in the constructor: {m.detail}"), False
+        r_obj, i_obj = r_res[1], i_res[1]
+        d = self._state(r_obj, i_obj)
+        if d is not None:
+            return self._fail(seq, 0, "state", f"after the constructor: {d}", d), True
+        for k, step in enumerate(seq.steps[1:], 1):
+            try:
+                r_fn, i_fn = getattr(r_obj, step.name), getattr(i_obj, step.name)
+            except AttributeError as exc:
+                return self._fail(seq, k, "compare_error", f"cannot call .{step.name}: {exc}"), True
+            rr = self._call(r_fn, step.case, r_obj)
+            ii = self._call(i_fn, step.case, i_obj)
+            both_self = (lambda a, b: a is r_obj and b is i_obj)
+            m, _ = _verdict(r_fn, step.case, rr, ii, self.tol, self.exceptions, self.mutation, same=both_self)
+            if m is not None:
+                if (rr[0] and rr[1] is r_obj) != (ii[0] and ii[1] is i_obj) and m.kind == "value":
+                    who = "ref" if rr[1] is r_obj else "impl"
+                    m.detail = f"only {who} returned its own object\n  " + m.detail
+                return self._fail(seq, k, m.kind, f"in .{step.name}: {m.detail}", group=m.group), True
+            d = self._state(r_obj, i_obj)
+            if d is not None:
+                return self._fail(seq, k, "state", f"after .{step.name}: {d}", d), True
+        return None, True
+
+    def _state(self, r_obj: Any, i_obj: Any) -> Difference | str | None:
+        if not self.compare_state:
+            return None
+        i_names = set(_field_names(i_obj))
+        for name in [x for x in _field_names(r_obj) if x in i_names]:
+            got = []
+            for obj in (r_obj, i_obj):
+                try:
+                    got.append((True, getattr(obj, name)))
+                except BaseException as exc:  # noqa: BLE001
+                    if not is_result(exc):
+                        raise
+                    got.append((False, exc))
+            (r_ok, r_val), (i_ok, i_val) = got
+            if not r_ok and not i_ok:
+                continue
+            if r_ok != i_ok:
+                bad = i_val if r_ok else r_val
+                return f"reading .{name} raised {type(bad).__name__} only in {'impl' if r_ok else 'ref'}: {bad}"
+            try:
+                d = compare(r_val, i_val, self.tol, f"$.{name}")
+            except Exception as exc:  # noqa: BLE001
+                return f"could not compare .{name}: {type(exc).__name__}: {exc}"
+            if d is not None:
+                return d
+        return None
+
+    def _fail(self, seq: CallSequence, k: int, kind: str, detail: str, diff: Any = None,
+              group: str = "") -> Mismatch:
+        from .runner import _group_key
+        cut = CallSequence(seq.cls_name, seq.steps[: k + 1])
+        step = seq.steps[k].name
+        if not group and isinstance(diff, Difference):
+            group = f"{step}|{_group_key(diff)}"
+        elif group:
+            group = f"{step}|{group}"
+        return Mismatch(cut, kind, str(detail), group=group)  # type: ignore[arg-type]
+
+
+def _run_all(runner: _Runner, sequences: list[CallSequence], report: Report, max_reported: int,
+             shrink: bool) -> list[CallSequence]:
+    passing: list[CallSequence] = []
+    shown: dict[tuple[str, str], Mismatch] = {}
+    budget = 3 * max_reported
+    for seq in sequences:
+        report.n_cases += 1
+        m, constructed = runner.run(seq)
+        if m is None:
+            if constructed:
+                passing.append(seq)
+            else:
+                report.n_both_raised += 1
+            continue
+        report.n_mismatches += 1
+        key = (m.kind, m.group or _without_numbers(m.detail))
+        if key in shown:
+            shown[key].similar += 1
+            continue
+        if len(report.mismatches) >= max_reported:
+            continue
+        if shrink and budget > 0:
+            budget -= 1
+            small = _shrink(runner, m)
+            if small is not None and repr(small.case) != repr(m.case):
+                small.original = m.case
+                m = small
+        shown[key] = m
+        report.mismatches.append(m)
+    return passing
+
+
+def _without_numbers(text: str) -> str:
+    from .runner import _NUMBER
+    return _NUMBER.sub("#", text)
+
+
+def _shrink(runner: _Runner, failure: Mismatch, budget: int = 400) -> Mismatch | None:
+    """A shorter / simpler sequence that fails the same way (same kind, same step name)."""
+    kind = failure.kind
+    last = failure.case.steps[-1].name
+    best = failure
+    calls = [0]
+
+    def attempt(seq: CallSequence) -> Mismatch | None:
+        if calls[0] >= budget:
+            return None
+        calls[0] += 1
+        m, _ = runner.run(seq)
+        if m is not None and m.kind == kind and m.case.steps[-1].name == last:
+            return m
+        return None
+
+    # drop calls that are not needed (never the constructor)
+    improved = True
+    while improved and calls[0] < budget:
+        improved = False
+        steps = best.case.steps
+        for j in range(1, len(steps) - 1):
+            m = attempt(CallSequence(best.case.cls_name, steps[:j] + steps[j + 1:]))
+            if m is not None:
+                best, improved = m, True
+                break
+    # simplify the arguments of each remaining call
+    for j in range(len(best.case.steps)):
+        steps = best.case.steps
+
+        def still_fails(case: Case, j: int = j, steps: list = steps) -> bool:
+            trial = CallSequence(best.case.cls_name, steps[:j] + [Step(steps[j].name, case)] + steps[j + 1:])
+            m = attempt(trial)
+            return m is not None and len(m.case.steps) == len(steps)
+
+        small = shrink_case(steps[j].case, still_fails, max_steps=max(0, (budget - calls[0]) // 2))
+        if repr(small) != repr(steps[j].case):
+            m, _ = runner.run(CallSequence(best.case.cls_name, steps[:j] + [Step(steps[j].name, small)] + steps[j + 1:]))
+            if m is not None and m.kind == kind:
+                best = m
+    return best
+
+
+def _time(cls: type, sequences: list[CallSequence], repeat: int, invoker: Invoker) -> float:
+    """Best-of-``repeat`` seconds to replay the passing sequences on one class (calls only)."""
+    best = float("inf")
+    for _ in range(max(1, repeat)):
+        prepared = [[(s.name, copy.deepcopy(s.case.args), copy.deepcopy(s.case.kwargs)) for s in seq.steps]
+                    for seq in sequences]
+        t0 = time.perf_counter()
+        for seq in prepared:
+            (_, args, kwargs), *calls = seq
+            obj = cls(*args, **kwargs)
+            for name, a, k in calls:
+                try:
+                    if invoker.run_async:
+                        invoker(getattr(obj, name), a, k)
+                    else:
+                        value = getattr(obj, name)(*a, **k)
+                        if value is not obj:
+                            invoker.process(value)
+                except BaseException as exc:  # noqa: BLE001 - calls that raise in both are part of the work
+                    if not is_result(exc):
+                        raise
+        best = min(best, time.perf_counter() - t0)
+    return best

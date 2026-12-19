@@ -116,6 +116,12 @@ class Invoker:
             return self._run(self._afinish(value))
         return self._finish(value)
 
+    def process(self, value: Any) -> Any:
+        """Await / consume a value that a function already returned (see the module docstring)."""
+        if inspect.isawaitable(value) or isinstance(value, collections.abc.AsyncIterator):
+            return self._run(self._afinish(value))
+        return self._finish(value)
+
     async def _acall(self, fn: Callable, args: tuple, kwargs: dict) -> Any:
         return await self._afinish(fn(*args, **kwargs))
 

@@ -374,7 +374,8 @@ def _runtime_params(fn: Callable) -> tuple[list[tuple[str, Any, Any, bool]] | No
         return None, None, False, False
     resolve_error: Exception | None = None
     try:
-        hints = typing.get_type_hints(fn)
+        source = _hint_source(fn)
+        hints = typing.get_type_hints(source) if source is not None else {}
     except Exception as exc:  # noqa: BLE001 - e.g. a forward reference to an undefined name
         hints, resolve_error = {}, exc
     out, annotated, variadic = [], False, False
@@ -389,6 +390,20 @@ def _runtime_params(fn: Callable) -> tuple[list[tuple[str, Any, Any, bool]] | No
             hint = p.annotation  # callable objects, functools.partial, ...: the signature's annotations
         out.append((p.name, p.kind, hint, p.default is p.empty))
     return out, resolve_error, annotated, variadic
+
+
+def _hint_source(fn: Callable) -> Any:
+    """Where the parameter hints of ``fn`` live: for a class, its ``__init__`` (or ``__new__``),
+    not the class itself, whose annotations describe its attributes."""
+    if isinstance(fn, type):
+        for name in ("__init__", "__new__"):
+            for klass in fn.__mro__:
+                if name in vars(klass) and klass is not object:
+                    member = vars(klass)[name]
+                    member = getattr(member, "__func__", member)  # staticmethod __new__
+                    return member if inspect.isfunction(member) else None
+        return None
+    return fn
 
 
 def _param_plan(fn: Callable, stub: Any = None, provided: Any = ()) -> list[tuple[str, Any, Any, bool]]:
@@ -474,18 +489,23 @@ def cases_from_signature(fn: Callable, n: int, seed: int = 0, config: GenConfig 
         raise ValueError(f"no values given for {empty}")
     plan = _param_plan(fn, stub, provided)
     gen = Generator(seed, config)
-    P = inspect.Parameter
     for i in range(n):
-        args, kwargs = [], {}
-        for name, kind, hint, required in plan:
-            value = provided[name][i % len(provided[name])] if hint is _PROVIDED else gen.value(hint)
-            # required positional parameters come first, so they can go by position; an optional
-            # one (only present when given through `strategies=`) goes by name
-            if kind == P.KEYWORD_ONLY or not required:
-                kwargs[name] = value
-            else:
-                args.append(value)
-        yield Case(tuple(args), kwargs)
+        yield _case_from_plan(plan, gen, provided, i)
+
+
+def _case_from_plan(plan: list[tuple[str, Any, Any, bool]], gen: Generator,
+                    provided: dict[str, list] | None, i: int) -> Case:
+    """One Case for a parameter plan; parameters in ``provided`` take item ``i`` of their list."""
+    args, kwargs = [], {}
+    for name, kind, hint, required in plan:
+        value = provided[name][i % len(provided[name])] if hint is _PROVIDED else gen.value(hint)
+        # required positional parameters come first, so they can go by position; an optional
+        # one (only present when given through `strategies=`) goes by name
+        if kind == inspect.Parameter.KEYWORD_ONLY or not required:
+            kwargs[name] = value
+        else:
+            args.append(value)
+    return Case(tuple(args), kwargs)
 
 
 def case_for_size(fn: Callable, size: int, seed: int = 0, config: GenConfig | None = None, *,
