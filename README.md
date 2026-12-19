@@ -62,6 +62,8 @@ The only runtime dependency is `numpy`.
 | `pandas` / `polars` `DataFrame` and `Series` | column names, then column-by-column (the index is not compared) |
 | dataclasses | field by field, with the same tolerance and NaN rules |
 | a port's own class (e.g. a `#[pyclass]`) in place of the reference's `NamedTuple`, dataclass or class of the same name | field by field when `==` says they differ (`#[pyo3(get)]` fields, slots and instance attributes); not with `strict_types=True` |
+| generators and other iterators | consumed into a list (at most `max_items`, default 100,000) inside the call, so an error raised while iterating counts as an error of the call; an iterator and a list with the same items match unless `strict_types=True` |
+| `async def` functions, awaitables, async generators | awaited on an event loop in a background thread (works inside pytest-asyncio too); pass `run_async=True` for compiled async functions that need a running loop when called (pyo3-async-runtimes) |
 | exceptions | same class name (`"type"`), both raise (`"any"`), or class + message (`"message"`). A Rust panic counts as an exception named `PanicException` |
 
 Differences come with a path such as `$['scores'][3]` or `$[1, 2]`, so you can see where the results diverged.
@@ -207,6 +209,43 @@ report = rustparity.scan(reference, my_ext, rtol=1e-9,
 print(report)
 ```
 
+## Classes (`#[pyclass]`)
+
+Many ports are classes with state: a parser, a cache, a tokenizer. `check_class` builds one object of each class with the same constructor arguments, calls the same random methods with the same random arguments on both, and compares every result, exception and argument changed in place. After each call it also compares the public attributes the two objects share (instance attributes, `__slots__`, `#[pyo3(get)]` fields). A failing sequence is shrunk to the shortest one that still fails:
+
+```python
+rustparity.check_class(counter_py.Counter, counter_rs.Counter)
+```
+
+```
+[FAIL] counter_rs.Counter vs counter_py.Counter: 16/100 sequences match
+  - input Counter(0).pop()  (shrunk from Counter(-341142443).pop())
+      raised_only_in_ref: in .pop: IndexError: pop from empty list
+      (+83 more failing inputs with the same result)
+  (84 failing sequences in total, 1 distinct shown)
+```
+
+Arguments are generated from the type hints of the constructor and the methods, or from the port's `.pyi` stub. Options: `n` sequences of `steps` calls (default 100 × 20), `methods=` / `exclude=` to choose the methods, `init=` for constructor inputs, `strategies={"add": {"x": st.integers(0, 9)}}` (use `"__init__"` for the constructor), and `compare_state=False`. CLI: `rustparity class reference.py:Counter my_ext:Counter`.
+
+## Replay real calls
+
+Random inputs find edge cases; your program's real inputs show that the port works on the data it will actually get. Record the calls of the Python function while the program runs as usual, then replay them against the port:
+
+```python
+@rustparity.record("calls/parse.calls")   # saves the arguments of each call; the function is unchanged
+def parse(text: str) -> dict: ...
+```
+
+```python
+rustparity.check(parse, my_ext.parse, inputs=rustparity.load_calls("calls/parse.calls", unique=True))
+```
+
+```bash
+rustparity reference.py:parse my_ext:parse --replay calls/parse.calls --unique
+```
+
+Arguments are saved before each call, so calls that raise are kept too. Recording never breaks the program: arguments that can't be pickled are skipped with one warning. Use `limit=` (default 10,000 per process) and `sample=0.1` to keep the file small, and set `RUSTPARITY_RECORD=0` to turn recording off without changing the code. Several threads and processes can record to the same file. The file holds pickles, so only load recordings you made yourself.
+
 ## Where does Rust start to win? (scaling)
 
 Every PyO3 call has a fixed cost for crossing the boundary and converting arguments. For small inputs that cost can make the port **slower** than Python. `scale` times both versions across input sizes, checks the results still match at every size, and estimates the crossover:
@@ -273,9 +312,11 @@ rustparity reference.py:mean_py my_ext:mean -n 1000 --rtol 1e-9    # compare two
 rustparity scan reference.py my_ext --exclude helper               # every function the two modules share
 rustparity scale reference.py:parse my_ext:parse --svg chart.svg   # timing across input sizes + crossover
 rustparity scan reference.py my_ext --threads 8 --log-dir logs      # also from 8 threads; log failures
+rustparity class reference.py:Counter my_ext:Counter --steps 30     # a class and its #[pyclass] port
+rustparity reference.py:parse my_ext:parse --replay calls/parse.calls  # replay recorded real calls
 ```
 
-Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h` or `rustparity scale -h` to see all options. Common ones are `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--no-mutation-check`, `--format {text,markdown,json}` and `-o FILE`.
+Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h`, `rustparity scale -h` or `rustparity class -h` to see all options. Common ones are `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--no-mutation-check`, `--format {text,markdown,json}` and `-o FILE`.
 
 ## In CI: reports for pull requests
 

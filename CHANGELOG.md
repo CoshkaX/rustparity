@@ -9,6 +9,11 @@
 - **A port's own result class is compared field by field.** When the Rust side returns a `#[pyclass]` named like the reference's `NamedTuple`, dataclass or class (pendulum's `PreciseDiff`, for example), the two are compared field by field instead of failing because `==` is false. `strict_types=True` keeps them different.
 - A `Union` hint uses only the members that can be generated (orjson's `bytes | bytearray | memoryview | str` gives bytes, bytearrays and strings instead of failing on `memoryview`). Seeds give the same cases as in 0.5.
 - New generated types: `bytearray`, `complex`, `datetime.date`, `datetime.datetime`, `datetime.time`, `datetime.timedelta`, and the abstract types common in stubs (`Sequence`, `Iterable`, `Mapping`, `AbstractSet`, ...).
+- **Classes.** `check_class(ref_cls, impl_cls)` (CLI: `rustparity class`) compares a class and its port, such as a `#[pyclass]`, through random sequences of constructor and method calls on one object of each. Results, exceptions, arguments changed in place and the public attributes the objects share are compared after every call, and a failing sequence is shrunk to the shortest one that still fails (`Counter(0).pop()`).
+- **Replay real calls.** `@record(path)` saves the arguments of a function's real calls while the program runs, without changing what it does; `load_calls(path)` (CLI: `--replay`) replays them as inputs. Recording is safe for threads and several processes, skips arguments it can't pickle, and can be limited, sampled or switched off with `RUSTPARITY_RECORD=0`.
+- **Generators and async functions.** Iterator results are consumed into lists (`max_items`) inside the call, so errors raised while iterating count; coroutines, awaitables and async generators are awaited on a background event loop (also inside pytest-asyncio). `run_async=True` calls compiled async functions inside that loop.
+- Constructor hints of a class come from its `__init__` (or `__new__`), also with `from __future__ import annotations`, where they used to come from its attribute annotations.
+- `inputs=` given as a string or path is an error that points to `load_calls`, instead of becoming one case per character.
 - The example crate ships `rp_example.pyi`.
 
 ## 0.5.5 (bug fix)
