@@ -1,0 +1,152 @@
+"""Call a function and turn its result into a value that can be compared.
+
+* A generator or other iterator is consumed into a list (up to a limit), inside the call, so an
+  exception raised while iterating counts as an exception of the call, as it would for a caller
+  that loops over the result.
+* A coroutine or other awaitable is awaited on an event loop that runs in a background thread,
+  so it works the same whether or not the caller is itself inside a running loop (pytest-asyncio).
+* With ``run_async=True`` the function itself is called inside that loop, for functions that need
+  a running loop at call time (PyO3 functions built with pyo3-async-runtimes).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import collections.abc
+import inspect
+import io
+import itertools
+import threading
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+DEFAULT_MAX_ITEMS = 100_000
+
+
+@dataclass
+class Iterated:
+    """The items an iterator produced (consumed by rustparity), and whether there were more."""
+
+    items: list = field(default_factory=list)
+    truncated: bool = False
+    source: str = "iterator"  # type name of what produced the items, for messages
+
+    def __repr__(self) -> str:
+        more = ", ..." if self.truncated else ""
+        inner = repr(self.items)[1:-1]
+        return f"<{self.source}: [{inner}{more}]>"
+
+
+def _is_plain_iterator(value: Any) -> bool:
+    if not isinstance(value, collections.abc.Iterator):
+        return False
+    # files are iterators too, but a function that returns one returns the file, not its lines
+    return not isinstance(value, io.IOBase)
+
+
+class Invoker:
+    """Calls functions for rustparity; see the module docstring. Close it when done."""
+
+    def __init__(self, run_async: bool = False, max_items: int = DEFAULT_MAX_ITEMS):
+        if max_items < 1:
+            raise ValueError("max_items must be at least 1")
+        self.run_async = run_async
+        self.max_items = max_items
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    # -- event loop in a background thread ---------------------------------------------------------
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._lock:
+            if self._loop is None:
+                loop = asyncio.new_event_loop()
+                ready = threading.Event()
+
+                def run() -> None:
+                    asyncio.set_event_loop(loop)
+                    ready.set()
+                    loop.run_forever()
+
+                thread = threading.Thread(target=run, name="rustparity-asyncio", daemon=True)
+                thread.start()
+                ready.wait()
+                self._loop, self._thread = loop, thread
+            return self._loop
+
+    def _run(self, coro: Any) -> Any:
+        future = asyncio.run_coroutine_threadsafe(coro, self._ensure_loop())
+        return future.result()
+
+    def close(self) -> None:
+        with self._lock:
+            loop, thread, self._loop, self._thread = self._loop, self._thread, None, None
+        if loop is not None:
+            async def shutdown() -> None:
+                current = asyncio.current_task()
+                tasks = [t for t in asyncio.all_tasks() if t is not current]
+                for t in tasks:
+                    t.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                await loop.shutdown_asyncgens()
+
+            try:
+                asyncio.run_coroutine_threadsafe(shutdown(), loop).result(timeout=5)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+            loop.call_soon_threadsafe(loop.stop)
+            if thread is not None:
+                thread.join(timeout=5)
+            if not loop.is_running():
+                loop.close()
+
+    def __enter__(self) -> Invoker:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    # -- calling -----------------------------------------------------------------------------------
+    def __call__(self, fn: Callable, args: tuple, kwargs: dict) -> Any:
+        """Call ``fn(*args, **kwargs)`` and return a comparable result; exceptions propagate."""
+        if self.run_async:
+            return self._run(self._acall(fn, args, kwargs))
+        value = fn(*args, **kwargs)
+        if inspect.isawaitable(value) or isinstance(value, collections.abc.AsyncIterator):
+            return self._run(self._afinish(value))
+        return self._finish(value)
+
+    async def _acall(self, fn: Callable, args: tuple, kwargs: dict) -> Any:
+        return await self._afinish(fn(*args, **kwargs))
+
+    async def _afinish(self, value: Any) -> Any:
+        if inspect.isawaitable(value):
+            value = await value
+        if isinstance(value, collections.abc.AsyncIterator):
+            items: list = []
+            async for item in value:
+                if len(items) == self.max_items:
+                    return Iterated(items, True, type(value).__name__)
+                items.append(item)
+            return Iterated(items, False, type(value).__name__)
+        return self._finish(value)
+
+    def _finish(self, value: Any) -> Any:
+        if _is_plain_iterator(value):
+            items = list(itertools.islice(value, self.max_items + 1))
+            truncated = len(items) > self.max_items
+            return Iterated(items[: self.max_items], truncated, type(value).__name__)
+        return value
+
+
+def wants_async(*fns: Callable) -> bool:
+    """True when one of the functions is a coroutine or async generator function."""
+    for fn in fns:
+        target = getattr(fn, "__func__", fn)
+        if inspect.iscoroutinefunction(target) or inspect.isasyncgenfunction(target):
+            return True
+        call = getattr(type(fn), "__call__", None)  # an object whose __call__ is async
+        if call is not None and not inspect.isfunction(fn) and (
+                inspect.iscoroutinefunction(call) or inspect.isasyncgenfunction(call)):
+            return True
+    return False

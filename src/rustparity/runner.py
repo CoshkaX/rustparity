@@ -18,6 +18,7 @@ from typing import Any, Callable, Iterable
 from ._errors import is_result
 from .compare import Difference, Tolerance, compare
 from ._hypothesis import draw, is_strategy
+from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .generate import Case, GenConfig, GenerationError, cases_from_signature
 from .shrink import shrink_case
 
@@ -250,10 +251,10 @@ _NONE = _NoMismatch()
 
 
 def _judge(ref: Callable, impl: Callable, case: Case, tol: Tolerance, exceptions: str,
-           mutation: bool = True) -> tuple[Mismatch | None, bool]:
+           mutation: bool = True, invoker: Invoker | None = None) -> tuple[Mismatch | None, bool]:
     """Run both implementations on one case. Returns (mismatch or None, both returned normally)."""
-    r_ok, r_val, r_args, r_kw = _call(ref, case)
-    i_ok, i_val, i_args, i_kw = _call(impl, case)
+    r_ok, r_val, r_args, r_kw = _call(ref, case, invoker)
+    i_ok, i_val, i_args, i_kw = _call(impl, case, invoker)
     if r_ok and i_ok:
         try:
             diff: Difference | None = compare(r_val, i_val, tol)
@@ -278,6 +279,10 @@ def _judge(ref: Callable, impl: Callable, case: Case, tol: Tolerance, exceptions
     return Mismatch(case, "raised_only_in_ref", f"{type(r_val).__name__}: {r_val}"), False
 
 
+# For calls outside `check` (assert_same): it only starts an event loop if a result needs one.
+_DEFAULT_INVOKER = Invoker()
+
+
 def _to_case(item: Any) -> Case:
     if isinstance(item, Case):
         return item
@@ -286,13 +291,14 @@ def _to_case(item: Any) -> Case:
     return Case((item,))
 
 
-def _call(fn: Callable, case: Case) -> tuple[bool, Any, tuple, dict]:
+def _call(fn: Callable, case: Case, invoker: Invoker | None = None) -> tuple[bool, Any, tuple, dict]:
     """Call ``fn`` on a deep copy of the inputs. Returns (returned normally, value or exception,
-    the copied args and kwargs as they are after the call)."""
+    the copied args and kwargs as they are after the call). Iterators are consumed and awaitables
+    awaited by ``invoker``, so errors raised there count as errors of the call."""
     # Deep-copy inputs so an implementation that mutates them cannot affect the other.
     args, kwargs = _copy_inputs(case)
     try:
-        return True, fn(*args, **kwargs), args, kwargs
+        return True, (invoker or _DEFAULT_INVOKER)(fn, args, kwargs), args, kwargs
     except BaseException as exc:  # noqa: BLE001 - Rust panics are BaseExceptions
         if not is_result(exc):
             raise
@@ -391,6 +397,8 @@ def check(
     strategies: dict[str, Any] | None = None,
     stub: str | Path | None = None,
     group_mismatches: bool = True,
+    run_async: bool | None = None,
+    max_items: int = DEFAULT_MAX_ITEMS,
 ) -> Report:
     """Compare ``impl`` against the reference ``ref``.
 
@@ -416,12 +424,34 @@ def check(
         compiled module is found automatically).
     group_mismatches: list value mismatches that differ in the same way (same place in the
         result, same kind of difference) once, with a count of the similar inputs.
+    run_async: call both functions inside an asyncio event loop (run in a background thread).
+        By default this is on when either is an ``async def`` function. Turn it on for compiled
+        async functions that need a running loop when called (pyo3-async-runtimes). Awaitable
+        results are awaited either way.
+    max_items: a generator or other iterator result is consumed into a list of at most this
+        many items, which are compared one by one.
     """
     if exceptions not in ("type", "any", "message"):
         raise ValueError("exceptions must be 'type', 'any' or 'message'")
     if threads < 0 or threads == 1:
         raise ValueError("threads must be 0 (off) or at least 2")
     tol = Tolerance(rtol, atol, equal_nan, strict_types)
+    if run_async is None:
+        run_async = wants_async(ref, impl)
+    with Invoker(run_async, max_items) as invoker:
+        return _check(ref, impl, inputs, invoker, tol, n=n, seed=seed, rtol=rtol, atol=atol,
+                      equal_nan=equal_nan, strict_types=strict_types, exceptions=exceptions,
+                      gen_config=gen_config, bench=bench, bench_repeat=bench_repeat,
+                      max_reported=max_reported, shrink=shrink, check_mutation=check_mutation,
+                      threads=threads, thread_timeout=thread_timeout, log_dir=log_dir,
+                      strategies=strategies, stub=stub, group_mismatches=group_mismatches)
+
+
+def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker: Invoker, tol: Tolerance, *,
+           n: int, seed: int, rtol: float, atol: float, equal_nan: bool, strict_types: bool, exceptions: str,
+           gen_config: GenConfig | None, bench: bool, bench_repeat: int, max_reported: int, shrink: bool,
+           check_mutation: bool, threads: int, thread_timeout: float, log_dir: str | Path | None,
+           strategies: dict[str, Any] | None, stub: str | Path | None, group_mismatches: bool) -> Report:
     if inputs is not None and strategies:
         raise ValueError("pass either `inputs=` or `strategies=`, not both")
     drawn = inputs is not None and is_strategy(inputs)
@@ -450,7 +480,7 @@ def check(
 
     for case in cases:
         report.n_cases += 1
-        mismatch, both_ok = _judge(ref, impl, case, tol, exceptions, check_mutation)
+        mismatch, both_ok = _judge(ref, impl, case, tol, exceptions, check_mutation, invoker)
         if mismatch is None:
             if both_ok:
                 ok_cases.append(case)
@@ -478,7 +508,7 @@ def check(
             kind, group = mismatch.kind, mismatch.group if group_mismatches else ""
 
             def fails_the_same_way(c: Case) -> bool:
-                m = _judge(ref, impl, c, tol, exceptions, check_mutation)[0] or _NONE
+                m = _judge(ref, impl, c, tol, exceptions, check_mutation, invoker)[0] or _NONE
                 # with grouping, keep the kind of difference too (a length bug must not shrink
                 # into an input that shows some other value difference)
                 return m.kind == kind and (not group or getattr(m, "group", "") == group)
@@ -489,7 +519,7 @@ def check(
                 if key in seen:
                     continue
                 seen.add(key)
-                shrunk = _judge(ref, impl, small, tol, exceptions, check_mutation)[0]
+                shrunk = _judge(ref, impl, small, tol, exceptions, check_mutation, invoker)[0]
                 if shrunk is not None:
                     shrunk.original = case
                     mismatch = shrunk
@@ -508,8 +538,8 @@ def check(
 
     if bench and ok_cases:
         try:
-            ref_s = _time(ref, ok_cases, bench_repeat)
-            impl_s = _time(impl, ok_cases, bench_repeat)
+            ref_s = _time(ref, ok_cases, bench_repeat, invoker)
+            impl_s = _time(impl, ok_cases, bench_repeat, invoker)
         except BaseException as exc:  # noqa: BLE001 - e.g. a function that fails only sometimes
             if not is_result(exc):
                 raise
@@ -518,9 +548,11 @@ def check(
         else:
             report.ref_seconds, report.impl_seconds, report.n_timed = ref_s, impl_s, len(ok_cases)
 
-    if threads:
+    if threads and invoker.run_async:
+        report.notes.append("thread check skipped: async functions run on one event loop, not from several threads")
+    elif threads:
         if ok_cases:
-            _thread_check(impl, ok_cases, threads, tol, thread_timeout, max_reported, report)
+            _thread_check(impl, ok_cases, threads, tol, thread_timeout, max_reported, report, invoker)
         else:
             report.notes.append("thread check skipped: no case returned the same value in both implementations")
 
@@ -564,11 +596,11 @@ def _gil_enabled() -> bool | None:
 
 
 def _thread_check(impl: Callable, cases: list[Case], threads: int, tol: Tolerance, timeout: float,
-                  max_reported: int, report: Report) -> None:
+                  max_reported: int, report: Report, invoker: Invoker | None = None) -> None:
     """Call ``impl`` from ``threads`` threads at once and compare each result with a single-threaded call."""
     expected = []
     for case in cases:
-        ok, val, _, _ = _call(impl, case)
+        ok, val, _, _ = _call(impl, case, invoker)
         if ok:
             # Keep a snapshot: if impl returns the same shared object every time, comparing that
             # object with itself later would hide every race.
@@ -598,7 +630,7 @@ def _thread_check(impl: Callable, cases: list[Case], threads: int, tol: Toleranc
             # Each call gets its own copy (made here, so memory stays small for large inputs).
             args, kwargs = copy.deepcopy(case.args), copy.deepcopy(case.kwargs)
             try:
-                got = impl(*args, **kwargs)
+                got = (invoker or _DEFAULT_INVOKER)(impl, args, kwargs)
             except BaseException as exc:  # noqa: BLE001 - Rust panics are BaseExceptions
                 if not is_result(exc):
                     raise
@@ -662,14 +694,16 @@ def _write_log(report: Report, folder: Path, settings: dict) -> Path:
     raise OSError(f"too many logs named {stem}*.json in {folder}")
 
 
-def _time(fn: Callable, cases: list[Case], repeat: int) -> float:
-    # Copies are made outside the timed region; best-of-N reduces noise.
+def _time(fn: Callable, cases: list[Case], repeat: int, invoker: Invoker | None = None) -> float:
+    # Copies are made outside the timed region; best-of-N reduces noise. The invoker consumes
+    # iterators (a generator's work happens while it is consumed) and awaits awaitables.
+    call = invoker or _DEFAULT_INVOKER
     best = float("inf")
     for _ in range(max(1, repeat)):
         prepared = [(copy.deepcopy(c.args), copy.deepcopy(c.kwargs)) for c in cases]
         t0 = time.perf_counter()
         for args, kwargs in prepared:
-            fn(*args, **kwargs)
+            call(fn, args, kwargs)
         best = min(best, time.perf_counter() - t0)
     return best
 

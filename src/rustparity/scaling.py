@@ -19,6 +19,7 @@ from typing import Any, Callable, Sequence
 from xml.sax.saxutils import escape
 
 from ._errors import is_result
+from ._invoke import Invoker, wants_async
 from .compare import Tolerance, compare
 from .generate import Case, GenConfig, GenerationError, case_for_size
 
@@ -189,14 +190,18 @@ def _md(s: str) -> str:
     return s.replace("|", "\\|").replace("\n", " ")
 
 
-def _per_call(fn: Callable, args: tuple, kwargs: dict, min_time: float, repeat: int) -> float:
+def _per_call(fn: Callable, args: tuple, kwargs: dict, min_time: float, repeat: int,
+              call: Callable[[Callable, tuple, dict], Any] | None = None) -> float:
     """Best-of-``repeat`` seconds per call; loop count calibrated so each round takes ~min_time/repeat."""
     target = min_time / max(1, repeat)
+    if call is None:
+        def call(f: Callable, a: tuple, k: dict) -> Any:
+            return f(*a, **k)
     loops = 1
     while True:
         t0 = time.perf_counter()
         for _ in range(loops):
-            fn(*args, **kwargs)
+            call(fn, args, kwargs)
         dt = time.perf_counter() - t0
         if dt >= target or loops >= 1_000_000:
             break
@@ -206,7 +211,7 @@ def _per_call(fn: Callable, args: tuple, kwargs: dict, min_time: float, repeat: 
     for _ in range(repeat - 1):
         t0 = time.perf_counter()
         for _ in range(loops):
-            fn(*args, **kwargs)
+            call(fn, args, kwargs)
         best = min(best, (time.perf_counter() - t0) / loops)
     return best
 
@@ -256,7 +261,7 @@ def scale(
     timing loops, so a size where either function changes its input in place is
     reported as an error and not timed.
     """
-    from .runner import _changed, _name, _to_case  # local import avoids a cycle
+    from .runner import _name  # local import avoids a cycle
 
     sizes = sorted({int(s) for s in sizes})
     if not sizes or sizes[0] < 0:
@@ -266,6 +271,15 @@ def scale(
     if noise < 0:
         raise ValueError("noise must be >= 0")
     report = ScalingReport(_name(ref), _name(impl), noise=noise)
+    with Invoker(wants_async(ref, impl)) as invoker:
+        _measure(report, ref, impl, sizes, make_input, seed, cfg, stub, tol, min_time, repeat, invoker)
+    return report
+
+
+def _measure(report: ScalingReport, ref: Callable, impl: Callable, sizes: list[int],
+             make_input: Callable[[int], Any] | None, seed: int, cfg: GenConfig, stub: str | Path | None,
+             tol: Tolerance, min_time: float, repeat: int, invoker: Invoker) -> None:
+    from .runner import _changed, _to_case  # local import avoids a cycle
 
     for size in sizes:
         case: Case = _to_case(make_input(size)) if make_input else _sized_case(ref, impl, size, seed, cfg, stub)
@@ -276,14 +290,14 @@ def scale(
         r_in = (copy.deepcopy(r_args), copy.deepcopy(r_kw))
         i_in = (copy.deepcopy(i_args), copy.deepcopy(i_kw))
         try:
-            r_val = ref(*r_in[0], **r_in[1])
+            r_val = invoker(ref, r_in[0], r_in[1])
         except BaseException as exc:  # noqa: BLE001 - Rust panics are BaseExceptions
             if not is_result(exc):
                 raise
             point.error = f"ref raised {type(exc).__name__}: {exc}"
             continue
         try:
-            i_val = impl(*i_in[0], **i_in[1])
+            i_val = invoker(impl, i_in[0], i_in[1])
         except BaseException as exc:  # noqa: BLE001
             if not is_result(exc):
                 raise
@@ -303,15 +317,14 @@ def scale(
                            "across timing loops, so timings would be wrong")
             continue
         try:
-            point.ref_seconds = _per_call(ref, r_args, r_kw, min_time, repeat)
-            point.impl_seconds = _per_call(impl, i_args, i_kw, min_time, repeat)
+            point.ref_seconds = _per_call(ref, r_args, r_kw, min_time, repeat, invoker)
+            point.impl_seconds = _per_call(impl, i_args, i_kw, min_time, repeat, invoker)
         except BaseException as exc:  # noqa: BLE001 - e.g. the function mutates its input and fails on reuse
             if not is_result(exc):
                 raise
             point.ref_seconds = point.impl_seconds = None
             point.error = (f"raised {type(exc).__name__} while timing ({exc}); functions must not mutate "
                            "their inputs, because scale() reuses them across timing loops")
-    return report
 
 
 # ---- SVG chart ----------------------------------------------------------------

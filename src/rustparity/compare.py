@@ -13,6 +13,8 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
+from ._invoke import Iterated
+
 try:  # numpy is optional at import time
     import numpy as np
 except ImportError:  # pragma: no cover
@@ -82,6 +84,9 @@ def normalize(x: Any) -> Any:
 def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str = "$") -> Difference | None:
     """Return the first Difference, or None if the values match within tolerance."""
     e, a = normalize(expected), normalize(actual)
+
+    if isinstance(e, Iterated) or isinstance(a, Iterated):
+        return _compare_iterated(e, a, tol, path)
 
     if np is not None and (isinstance(e, np.ndarray) or isinstance(a, np.ndarray)):
         return _compare_arrays(e, a, tol, path)
@@ -223,6 +228,36 @@ def _field_names(x: Any) -> list[str]:
         if not name.startswith("_") and name not in names:
             names.append(name)
     return names
+
+
+def _compare_iterated(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
+    """Iterator results (consumed into Iterated): compared item by item. An iterator and a list
+    with the same items match, unless ``strict_types`` is set."""
+    def items(x: Any) -> list | None:
+        if isinstance(x, Iterated):
+            return x.items
+        if isinstance(x, (list, tuple)):
+            return list(x)
+        return None
+
+    def kind(x: Any) -> str:
+        return x.source if isinstance(x, Iterated) else type(x).__name__
+
+    e_items, a_items = items(e), items(a)
+    if e_items is None or a_items is None:
+        return Difference(path, f"{kind(e)} vs {kind(a)}", e, a)
+    if tol.strict_types and isinstance(e, Iterated) != isinstance(a, Iterated):
+        return Difference(path, f"type {kind(e)} vs {kind(a)}", e, a)
+    def count(x: Any, xs: list) -> str:
+        return f"more than {len(xs)}" if isinstance(x, Iterated) and x.truncated else str(len(xs))
+
+    if len(e_items) != len(a_items) or (getattr(e, "truncated", False) != getattr(a, "truncated", False)):
+        return Difference(path, f"produced {count(e, e_items)} vs {count(a, a_items)} items", e, a)
+    for i, (x, y) in enumerate(zip(e_items, a_items)):
+        d = compare(x, y, tol, f"{path}[{i}]")
+        if d:
+            return d
+    return None
 
 
 def _is_nan(x: Any) -> bool:
