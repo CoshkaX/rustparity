@@ -284,6 +284,8 @@ Bugs that rustparity found in real projects and that were reported upstream with
 |---|---|---|
 | [jellyfish](https://codeberg.org/jpt/jellyfish) 1.3.0 | The Rust `match_rating_codex` / `match_rating_comparison` counted lengths in bytes instead of characters, so non-ASCII names got repeated letters (`Łódź` → `ŁÓDÓDŹ`) and `Dvořák` vs `Dvorak` returned `None`. Spaces also ended up in the codex (`Ann Lee` → `AN L`). | [PR #241](https://codeberg.org/jpt/jellyfish/pulls/241) (open) |
 | [ormsgpack](https://github.com/ormsgpack/ormsgpack) 1.13.1 | `unpackb` silently ignored bytes after the first object (`unpackb(b"\x01\x02")` returned `1`), unlike msgpack and ormsgpack's own `Fragment`, which reject trailing data. | [PR #706](https://github.com/ormsgpack/ormsgpack/pull/706) (maintainer agreed, planned for the next major release) |
+| [pendulum](https://github.com/python-pendulum/pendulum) 3.3.0 | `pendulum.helpers.week_day` panicked in the Rust extension for a month outside 1..12 (a `PanicException`, which `except Exception` does not catch), while the Python fallback raised `IndexError` or returned a wrong weekday. | [PR #1130](https://github.com/python-pendulum/pendulum/pull/1130) (open) |
+| [rustworkx](https://github.com/Qiskit/rustworkx) 0.18.1 | `degree_centrality` counted a self-loop once on a `PyGraph`, while `PyGraph.degree()` and networkx count it twice, so a node's centrality didn't match its own degree. | [Issue #1728](https://github.com/Qiskit/rustworkx/issues/1728) (open) |
 
 ## Roadmap
 
