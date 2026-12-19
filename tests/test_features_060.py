@@ -536,3 +536,16 @@ def test_text_results_are_grouped_by_how_they_differ():
         return f"{x:.17g}" if x == x and abs(x) != float("inf") else repr(x)
     r = check(fmt, fmt2, n=300, bench=False)  # numbers written differently: one entry
     assert len(r.mismatches) <= 1
+
+
+def test_shrinking_keeps_the_length_of_tuples():
+    # from testing rustworkx: edges (a, b, w) were shrunk to (), which fails for another reason
+    def ref(edges):
+        return sum(w for _a, _b, w in edges)
+
+    def impl(edges):
+        return sum(w for _a, _b, w in edges if w < 50)
+
+    r = check(ref, impl, inputs=[([(1, 2, 3), (4, 5, 60), (7, 8, 9)],)], bench=False)
+    small = r.mismatches[0].case.args[0]
+    assert all(len(e) == 3 for e in small) and len(small) == 1

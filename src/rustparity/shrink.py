@@ -23,12 +23,16 @@ def _seq_candidates(v: Any) -> Iterator[Any]:
     n = len(v)
     if n == 0:
         return
-    yield v[:0]
-    k = n // 2
-    while k >= 1:  # remove chunks of decreasing size
-        for i in range(0, n, k):
-            yield v[:i] + v[i + k:]
-        k //= 2
+    # A tuple usually has a fixed shape (an edge (a, b, weight), a point (x, y)): dropping an
+    # element gives an input the function was never meant to take, which may fail for an
+    # unrelated reason. Tuples keep their length; only their elements get simpler.
+    if not isinstance(v, tuple):
+        yield v[:0]
+        k = n // 2
+        while k >= 1:  # remove chunks of decreasing size
+            for i in range(0, n, k):
+                yield v[:i] + v[i + k:]
+            k //= 2
     if isinstance(v, (str, bytes)):
         return
     for i, item in enumerate(v):  # simplify individual elements
