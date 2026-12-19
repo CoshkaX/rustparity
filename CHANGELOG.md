@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.5 (bug fix)
 - With `strict_types=True`, `-0.0` and `0.0` are now reported as different (#9). Thanks @haseemajaz for #12!
   This also covers the real and imaginary parts of complex numbers and the elements of float and complex numpy arrays. The default comparison is unchanged.
 
