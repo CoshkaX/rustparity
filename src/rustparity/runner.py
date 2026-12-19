@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import os
 import platform
 import re
 import sys
@@ -168,7 +169,7 @@ class Report:
         for m in self.mismatches:
             lines.append("  - " + str(m).replace("\n", "\n    "))
         if self.n_mismatches > len(self.mismatches):
-            lines.append(f"  ({self.n_mismatches} failing cases in total, {len(self.mismatches)} distinct shown)")
+            lines.append(f"  ({self.n_mismatches} failing {self.unit} in total, {len(self.mismatches)} distinct shown)")
         for m in self.thread_mismatches:
             lines.append("  - " + str(m).replace("\n", "\n    "))
         if self.log_path:
@@ -465,6 +466,9 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
            strategies: dict[str, Any] | None, stub: str | Path | None, group_mismatches: bool) -> Report:
     if inputs is not None and strategies:
         raise ValueError("pass either `inputs=` or `strategies=`, not both")
+    if isinstance(inputs, (str, bytes, os.PathLike)):
+        raise TypeError("`inputs=` got a string or path, which would be split into one case per character; "
+                        "pass a list of cases, or rustparity.load_calls(path) to replay recorded calls")
     drawn = inputs is not None and is_strategy(inputs)
     if drawn:
         inputs = draw(inputs, n, seed)

@@ -22,7 +22,7 @@ from ._loading import load_callable
 from . import __version__
 from .generate import GenConfig
 
-COMMANDS = ("check", "scan", "scale")
+COMMANDS = ("check", "scan", "scale", "class")
 
 
 def load(spec: str) -> Callable:  # kept for backwards compatibility
@@ -64,9 +64,12 @@ def _parser(command: str) -> argparse.ArgumentParser:
         p = argparse.ArgumentParser(
             prog="rustparity [check]",
             description="Check a Rust (PyO3) port against its Python reference. "
-                        "Other commands: 'rustparity scan -h', 'rustparity scale -h'.")
+                        "Other commands: 'rustparity scan -h', 'rustparity scale -h', 'rustparity class -h'.")
         p.add_argument("ref", help="reference implementation, module:function or file.py:function")
         p.add_argument("impl", help="candidate implementation, same format")
+        p.add_argument("--replay", metavar="FILE",
+                       help="use the calls recorded in FILE (by rustparity.record) as inputs")
+        p.add_argument("--unique", action="store_true", help="with --replay: skip repeated calls")
         _common(p)
         _check_opts(p)
     elif command == "scan":
@@ -80,6 +83,24 @@ def _parser(command: str) -> argparse.ArgumentParser:
                        help="also fail when functions are skipped or missing from IMPL_MODULE")
         _common(p)
         _check_opts(p)
+    elif command == "class":
+        p = argparse.ArgumentParser(prog="rustparity class",
+                                    description="Compare a class and its port through random sequences of "
+                                                "method calls on one object of each.")
+        p.add_argument("ref", help="reference class, module:Class or file.py:Class")
+        p.add_argument("impl", help="implementation class, same format")
+        p.add_argument("--steps", type=int, default=20, help="method calls per sequence (default 20)")
+        p.add_argument("--methods", help="comma-separated methods to call (default: all shared public methods)")
+        p.add_argument("--exclude", help="comma-separated methods not to call")
+        p.add_argument("--no-state", action="store_true", help="do not compare the objects' public attributes")
+        p.add_argument("--exceptions", choices=["type", "any", "message"], default="type")
+        p.add_argument("--no-special-floats", action="store_true", help="do not generate inf/nan/-0.0")
+        p.add_argument("--no-bench", action="store_true")
+        p.add_argument("--no-shrink", action="store_true", help="report failing sequences as found")
+        p.add_argument("--no-mutation-check", action="store_true",
+                       help="ignore arguments changed in place by the methods")
+        p.add_argument("--stub", metavar="FILE.pyi", help="read type hints from this stub file")
+        _common(p)
     else:
         p = argparse.ArgumentParser(prog="rustparity scale",
                                     description="Time both implementations across input sizes and find the "
@@ -143,6 +164,16 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
             report.save_svg(args.svg)
         return report, report.ok
 
+    if command == "class":
+        from .classes import check_class
+        report = check_class(
+            load_callable(args.ref), load_callable(args.impl), n=args.n, steps=args.steps, seed=args.seed,
+            methods=_names(args.methods), exclude=_names(args.exclude) or (), compare_state=not args.no_state,
+            exceptions=args.exceptions, gen_config=GenConfig(special_floats=not args.no_special_floats),
+            bench=not args.no_bench, shrink=not args.no_shrink, check_mutation=not args.no_mutation_check,
+            stub=args.stub, **tol)
+        return report, report.ok
+
     opts = dict(n=args.n, seed=args.seed, exceptions=args.exceptions,
                 gen_config=GenConfig(special_floats=not args.no_special_floats),
                 bench=not args.no_bench, shrink=not args.no_shrink,
@@ -154,5 +185,11 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
         return report, (report.strict_ok if args.strict else report.ok)
 
     from .runner import check
-    report = check(load_callable(args.ref), load_callable(args.impl), **opts)
+    if args.unique and not args.replay:
+        raise ValueError("--unique only works with --replay")
+    inputs = None
+    if args.replay:
+        from .recording import load_calls
+        inputs = load_calls(args.replay, unique=args.unique)
+    report = check(load_callable(args.ref), load_callable(args.impl), inputs, **opts)
     return report, report.ok

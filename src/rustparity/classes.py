@@ -383,20 +383,28 @@ def _shrink(runner: _Runner, failure: Mismatch, budget: int = 400) -> Mismatch |
             if m is not None:
                 best, improved = m, True
                 break
-    # simplify the arguments of each remaining call
-    for j in range(len(best.case.steps)):
+    # simplify the arguments of each remaining call; a simpler argument that makes the failure
+    # come earlier (a shorter sequence) is better still
+    j = 0
+    while j < len(best.case.steps) and calls[0] < budget:
         steps = best.case.steps
+        found: list[Mismatch] = []
 
         def still_fails(case: Case, j: int = j, steps: list = steps) -> bool:
             trial = CallSequence(best.case.cls_name, steps[:j] + [Step(steps[j].name, case)] + steps[j + 1:])
             m = attempt(trial)
-            return m is not None and len(m.case.steps) == len(steps)
+            if m is not None and len(m.case.steps) > j:  # the changed call is still part of it
+                found.append(m)
+                return True
+            return False
 
         small = shrink_case(steps[j].case, still_fails, max_steps=max(0, (budget - calls[0]) // 2))
         if repr(small) != repr(steps[j].case):
-            m, _ = runner.run(CallSequence(best.case.cls_name, steps[:j] + [Step(steps[j].name, small)] + steps[j + 1:]))
-            if m is not None and m.kind == kind:
-                best = m
+            for m in reversed(found):  # the last accepted trial is the one with `small`
+                if repr(m.case.steps[j].case) == repr(small):
+                    best = m
+                    break
+        j += 1
     return best
 
 
