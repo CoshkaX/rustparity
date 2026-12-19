@@ -276,3 +276,65 @@ def test_no_methods_only_constructors_and_state():
     r = check_class(P, Q, init=[1, 3], n=2, steps=5)
     assert not r.ok and r.mismatches[0].kind == "state" and "after the constructor" in r.mismatches[0].detail
     assert any("no methods to call" in w for w in r.warnings)
+
+
+# --- found in the final bug sweep ---------------------------------------------------------------
+
+def test_check_class_needs_classes():
+    with pytest.raises(TypeError, match="use check"):
+        check_class(len, len)
+
+
+def test_state_that_refers_back_to_the_object():
+    class Node:
+        def __init__(self, v: int):
+            self.v = v
+            self.me = self  # a cycle: comparing it must not report a difference
+
+        def inc(self) -> None:
+            self.v += 1
+
+    assert check_class(Node, Node, n=5, steps=3).ok
+
+
+def test_results_without_their_own_equality_are_compared_by_attributes():
+    from rustparity import check, compare
+
+    class Point:  # no __eq__: two separately built points are never == equal
+        def __init__(self, x, y):
+            self.x, self.y = x, y
+
+    def make(x: int) -> Point:
+        return Point(x, x * 2)
+
+    def make_wrong(x: int) -> Point:
+        return Point(x, x * 2 + (x == 3))
+
+    assert check(make, make, n=30, bench=False).ok
+    r = check(make, make_wrong, inputs=[1, 3], bench=False)
+    assert not r.ok and "$.y" in r.mismatches[0].detail
+
+    class Node:
+        def __init__(self, v, nxt=None):
+            self.v, self.next = v, nxt
+
+    def chain(n, bump=None):
+        head = None
+        for i in reversed(range(n)):
+            head = Node(i + (1 if i == bump else 0), head)
+        return head
+
+    assert compare(chain(250), chain(250)) is None  # deep stored chains are fine
+    assert compare(chain(40), chain(40, bump=30)).path.count(".next") == 30
+    a, b, c, d = Node(1), Node(2), Node(1), Node(2)
+    a.next, b.next, c.next, d.next = b, a, d, c  # two objects referring to each other
+    assert compare(a, c) is None
+
+    class Private:
+        __slots__ = ("_x",)
+
+        def __init__(self, x):
+            self._x = x
+
+    assert compare(Private(1), Private(1)) is None and compare(Private(1), Private(2)) is not None
+    assert compare(object(), object()) is not None  # nothing to compare: still different

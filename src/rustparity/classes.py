@@ -135,6 +135,9 @@ def check_class(
         share (instance attributes, ``__slots__``, ``#[pyo3(get)]`` fields).
     Other options work as in :func:`rustparity.check`.
     """
+    for label, cls in (("ref_cls", ref_cls), ("impl_cls", impl_cls)):
+        if not isinstance(cls, type):
+            raise TypeError(f"check_class compares classes, but {label} is {cls!r}; use check() for functions")
     if exceptions not in ("type", "any", "message"):
         raise ValueError("exceptions must be 'type', 'any' or 'message'")
     if n < 0 or steps < 0:

@@ -175,23 +175,43 @@ _NOT_PORTED = object()
 
 
 def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
-    """Compare two objects of different classes with the same name field by field.
+    """Compare two objects field by field where ``==`` cannot tell whether they agree.
 
-    A port often returns its own class in place of the Python one: a ``#[pyclass]`` named like the
-    reference's ``NamedTuple`` or dataclass, with the same fields. Such objects never compare equal
-    with ``==``, but they agree when every field does. Returns _NOT_PORTED when this does not apply.
+    * A port often returns its own class in place of the Python one: a ``#[pyclass]`` named like
+      the reference's ``NamedTuple`` or dataclass, with the same fields. Such objects never compare
+      equal with ``==``, but they agree when every field does (not with ``strict_types``).
+    * Two objects of the same class that has no ``__eq__`` of its own compare by identity, so two
+      results computed separately are never "equal"; their attributes are compared instead.
+
+    An object that refers back to itself (or two that refer to each other) is compared once: a
+    pair met again while it is being compared counts as equal. Returns _NOT_PORTED when this does
+    not apply.
     """
-    if tol.strict_types or type(e) is type(a) or type(e).__name__ != type(a).__name__:
-        return _NOT_PORTED
-    e_fields, a_fields = _field_names(e), _field_names(a)
+    if type(e) is type(a):
+        if type(e).__eq__ is not object.__eq__:
+            return _NOT_PORTED  # the class's own equality already said no
+        e_fields, a_fields = _all_fields(e), _all_fields(a)
+    else:
+        if tol.strict_types or type(e).__name__ != type(a).__name__:
+            return _NOT_PORTED
+        e_fields, a_fields = _field_names(e), _field_names(a)
     if not e_fields and not a_fields:
         return _NOT_PORTED
     if e_fields and a_fields and set(e_fields) != set(a_fields):
         return Difference(path, f"{type(e).__name__} fields differ", sorted(e_fields), sorted(a_fields))
+    pair = (id(e), id(a))
+    active = _ACTIVE_PAIRS.__dict__.setdefault("pairs", set())
+    if pair in active:
+        return None  # already being compared further up: a cycle, decided there
+    # Stored attributes are finite and their cycles are caught above. A computed field (a
+    # #[pyo3(get)] getter) can return a new object of the same class on every read, forever,
+    # so only nesting through computed fields is limited.
+    computed = any(_is_getter(x, n) for x, names in ((e, e_fields), (a, a_fields)) for n in names)
     depth = getattr(_PORTED_DEPTH, "value", 0)
-    if depth >= 16:  # e.g. a getter that returns another object of the same class, forever
+    if computed and depth >= 16:
         return Difference(path, "objects nested too deeply to compare field by field", e, a)
-    _PORTED_DEPTH.value = depth + 1
+    _PORTED_DEPTH.value = depth + (1 if computed else 0)
+    active.add(pair)
     try:
         for name in e_fields or a_fields:
             try:
@@ -204,8 +224,34 @@ def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
         return None
     finally:
         _PORTED_DEPTH.value = depth
+        active.discard(pair)
 
 
+def _is_getter(x: Any, name: str) -> bool:
+    """True if ``name`` is computed by a getter on the class (``#[pyo3(get)]``, C getset)."""
+    for klass in type(x).__mro__:
+        if name in vars(klass):
+            return type(vars(klass)[name]).__name__ == "getset_descriptor"
+    return False
+
+
+def _all_fields(x: Any) -> list[str]:
+    """Every stored attribute of an object, private ones included (both objects are of the same
+    class here, so their private state is comparable): ``__dict__`` and ``__slots__`` entries,
+    plus public getters such as ``#[pyo3(get)]``."""
+    names = [n for n in (getattr(x, "__dict__", None) or {})]
+    for klass in type(x).__mro__[:-1]:
+        slots = vars(klass).get("__slots__", ())
+        for n in ([slots] if isinstance(slots, str) else slots):
+            if n not in ("__dict__", "__weakref__") and n not in names and hasattr(x, n):
+                names.append(n)
+    for n in _field_names(x):
+        if n not in names:
+            names.append(n)
+    return names
+
+
+_ACTIVE_PAIRS = threading.local()  # (id, id) pairs being compared field by field, per thread
 _PORTED_DEPTH = threading.local()  # nesting of _compare_ported_object, per thread
 
 
