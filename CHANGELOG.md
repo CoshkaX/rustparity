@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- With `strict_types=True`, `-0.0` and `0.0` are now reported as different (#9). Thanks @haseemajaz for #12!
+  This also covers the real and imaginary parts of complex numbers and the elements of float and complex numpy arrays. The default comparison is unchanged.
+
 ## 0.5.4 (bug fixes)
 Found by running rustparity on real Python-to-Rust ports (jellyfish, orjson, jiter, rtoml, markdown-it-pyrs, cramjam).
 - **A PASS that compared almost nothing now says so.** When 90% or more of the cases raised the same exception in both implementations (e.g. random strings fed to a JSON parser), the report warns that only a few values were compared. `scan` shows these warnings for passing functions too (it used to show a plain "pass").

@@ -107,3 +107,26 @@ def test_signed_zero_strict_types():
 def test_signed_zero_default_unchanged():
     assert compare(-0.0, 0.0) is None
     assert compare([-0.0], [0.0]) is None
+
+
+def test_signed_zero_strict_types_complex():
+    strict = Tolerance(strict_types=True)
+    assert "signed zero mismatch" in compare(complex(-0.0, 1), complex(0.0, 1), strict).reason
+    assert "imag part" in compare(complex(1, -0.0), complex(1, 0.0), strict).reason
+    assert compare(complex(-0.0, -0.0), complex(-0.0, -0.0), strict) is None
+    assert compare(complex(-0.0, 1), complex(0.0, 1)) is None  # default unchanged
+
+
+def test_signed_zero_strict_types_arrays():
+    strict = Tolerance(strict_types=True)
+    d = compare(np.array([1.0, -0.0, 2.0]), np.array([1.0, 0.0, 2.0]), strict)
+    assert d.path == "$[1]" and "signed zero mismatch" in d.reason
+    assert compare(np.array([-0.0]), np.array([-0.0]), strict) is None
+    assert compare(np.array([[0.0, -0.0]]), np.array([[0.0, 0.0]]), strict).path == "$[0, 1]"
+    assert compare(np.array([complex(1, -0.0)]), np.array([complex(1, 0.0)]), strict) is not None
+    assert compare(np.array(-0.0), np.array(0.0), strict) is not None  # 0-d array
+    assert compare(np.array([np.nan]), np.array([np.nan]), strict) is None
+    # default mode keeps treating them as equal
+    assert compare(np.array([-0.0]), np.array([0.0])) is None
+    assert compare(np.array([complex(1, -0.0)]), np.array([complex(1, 0.0)])) is None
+

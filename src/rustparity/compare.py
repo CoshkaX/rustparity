@@ -262,7 +262,7 @@ def _compare_numbers(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | 
     if isinstance(e, complex) or isinstance(a, complex):
         ce, ca = complex(e), complex(a)
         for part, xe, xa in (("real", ce.real, ca.real), ("imag", ce.imag, ca.imag)):
-            d = _compare_numbers(xe, xa, Tolerance(tol.rtol, tol.atol, tol.equal_nan), path)
+            d = _compare_numbers(xe, xa, tol, path)  # keeps strict_types, so signed zeros count here too
             if d is not None:
                 return Difference(path, f"complex mismatch ({part} part: {d.reason})", e, a)
         return None
@@ -298,8 +298,17 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
         return Difference(path, f"dtype {e.dtype} vs {a.dtype}", e.dtype, a.dtype)
 
     numeric = e.dtype.kind in "biufc" and a.dtype.kind in "biufc"
+    signed_zero = None
     if numeric and (e.dtype.kind in "fc" or a.dtype.kind in "fc"):
         close = np.isclose(a, e, rtol=tol.rtol, atol=tol.atol, equal_nan=tol.equal_nan)
+        if tol.strict_types:  # np.isclose treats -0.0 and 0.0 as equal; strict mode must not
+            signed_zero = np.zeros(e.shape, bool)
+            parts = [(np.real(e), np.real(a))]
+            if e.dtype.kind == "c" or a.dtype.kind == "c":
+                parts.append((np.imag(e), np.imag(a)))
+            for pe, pa in parts:
+                signed_zero |= (pe == 0) & (pa == 0) & (np.signbit(pe) != np.signbit(pa))
+            close = close & ~signed_zero
     else:
         is_object = e.dtype.kind == "O" or a.dtype.kind == "O"
         try:
@@ -323,4 +332,7 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
     bad = np.argwhere(~close)
     idx = tuple(int(i) for i in bad[0])
     where = f"{path}[{', '.join(map(str, idx))}]" if idx else path
-    return Difference(where, f"{len(bad)} of {e.size} elements differ", e[idx] if idx else e, a[idx] if idx else a)
+    reason = f"{len(bad)} of {e.size} elements differ"
+    if signed_zero is not None and signed_zero[idx]:
+        reason += " (signed zero mismatch)"
+    return Difference(where, reason, e[idx] if idx else e, a[idx] if idx else a)
