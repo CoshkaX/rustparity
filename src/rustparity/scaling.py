@@ -14,12 +14,13 @@ import json
 import math
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Sequence
 from xml.sax.saxutils import escape
 
 from ._errors import is_result
 from .compare import Tolerance, compare
-from .generate import Case, GenConfig, case_for_size
+from .generate import Case, GenConfig, GenerationError, case_for_size
 
 DEFAULT_SIZES = (10, 100, 1_000, 10_000, 100_000)
 
@@ -210,6 +211,19 @@ def _per_call(fn: Callable, args: tuple, kwargs: dict, min_time: float, repeat: 
     return best
 
 
+def _sized_case(ref: Callable, impl: Callable, size: int, seed: int, cfg: GenConfig,
+                stub: str | Path | None) -> Case:
+    try:
+        return case_for_size(ref, size, seed, cfg, stub=stub)
+    except GenerationError as first:
+        if impl is ref:
+            raise
+        try:
+            return case_for_size(impl, size, seed, cfg, stub=stub)
+        except GenerationError:
+            raise first from None
+
+
 def scale(
     ref: Callable,
     impl: Callable,
@@ -225,6 +239,7 @@ def scale(
     min_time: float = 0.05,
     repeat: int = 5,
     noise: float = 0.05,
+    stub: str | Path | None = None,
 ) -> ScalingReport:
     """Time ``ref`` and ``impl`` at each input size and find where ``impl`` starts to win.
 
@@ -233,7 +248,8 @@ def scale(
     values avoid inf/nan and empty-container edge cases unless ``gen_config``
     says otherwise. Speedups within ``noise`` of 1.0x (default 5%) count as
     "about the same" when estimating the crossover. Or pass ``make_input(size)`` returning a tuple of args, a
-    ``Case``, or a single argument.
+    ``Case``, or a single argument. Type hints come from ``ref``, else from ``impl``, else from a
+    ``.pyi`` stub (found next to the compiled module, or the file given as ``stub``).
 
     Results are compared at every size; a size where they differ is reported as
     a mismatch (and still timed). The same argument objects are reused across
@@ -252,7 +268,7 @@ def scale(
     report = ScalingReport(_name(ref), _name(impl), noise=noise)
 
     for size in sizes:
-        case: Case = _to_case(make_input(size)) if make_input else case_for_size(ref, size, seed, cfg)
+        case: Case = _to_case(make_input(size)) if make_input else _sized_case(ref, impl, size, seed, cfg, stub)
         point = ScalePoint(size)
         report.points.append(point)
         r_args, r_kw = copy.deepcopy(case.args), copy.deepcopy(case.kwargs)

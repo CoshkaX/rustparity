@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0
+- **Type hints from `.pyi` stubs.** Compiled functions have no annotations, so rustparity now reads the stub file that most PyO3 packages ship (`_core.pyi` next to the extension, the package's `__init__.pyi`, or a `<package>-stubs` folder). A Rust function can be checked against an untyped Python reference without writing a typed wrapper. Use `stub=` (CLI: `--stub`) to point to another file. A stub whose required parameters don't match the function is reported instead of used.
+- When the reference has no usable type hints, `check` and `scale` use the implementation's.
+- **Hypothesis strategies as inputs.** `strategies={"text": st.text(...)}` draws the values of some parameters from Hypothesis while the rest are still generated from their type hints; `inputs=` also accepts a single strategy. Draws are reproducible with `seed=`, and failing inputs are shrunk as before.
+- **Similar failures are grouped.** Value mismatches at the same place in the result with the same reason are listed once, with a count of the other failing inputs (`+25 more failing inputs with the same kind of difference`). The count is also in the JSON (`similar`) and Markdown reports. `group_mismatches=False` (CLI: `--no-group`) lists them separately.
+- Shrinking keeps the kind of difference: a failure in the length of the result no longer shrinks into an input that fails some other way.
+- **A port's own result class is compared field by field.** When the Rust side returns a `#[pyclass]` named like the reference's `NamedTuple`, dataclass or class (pendulum's `PreciseDiff`, for example), the two are compared field by field instead of failing because `==` is false. `strict_types=True` keeps them different.
+- A `Union` hint uses only the members that can be generated (orjson's `bytes | bytearray | memoryview | str` gives bytes, bytearrays and strings instead of failing on `memoryview`). Seeds give the same cases as in 0.5.
+- New generated types: `bytearray`, `complex`, `datetime.date`, `datetime.datetime`, `datetime.time`, `datetime.timedelta`, and the abstract types common in stubs (`Sequence`, `Iterable`, `Mapping`, `AbstractSet`, ...).
+- The example crate ships `rp_example.pyi`.
+
 ## 0.5.5 (bug fix)
 - With `strict_types=True`, `-0.0` and `0.0` are now reported as different (#9). Thanks @haseemajaz for #12!
   This also covers the real and imaginary parts of complex numbers and the elements of float and complex numpy arrays. The default comparison is unchanged.

@@ -17,7 +17,8 @@ from typing import Any, Callable, Iterable
 
 from ._errors import is_result
 from .compare import Difference, Tolerance, compare
-from .generate import Case, GenConfig, cases_from_signature
+from ._hypothesis import draw, is_strategy
+from .generate import Case, GenConfig, GenerationError, cases_from_signature
 from .shrink import shrink_case
 
 
@@ -29,12 +30,32 @@ class Mismatch:
     kind: str
     detail: str
     original: Case | None = None  # set when the input was shrunk
+    similar: int = 0  # other failing inputs grouped under this one (same kind of difference)
+    group: str = field(default="", repr=False, compare=False)
 
     def __str__(self) -> str:
         head = f"input {self.case!r}"
         if self.original is not None:
             head += f"  (shrunk from {_trim(repr(self.original))})"
-        return f"{head}\n  {self.kind}: {self.detail}"
+        text = f"{head}\n  {self.kind}: {self.detail}"
+        if self.similar:
+            text += f"\n  (+{self.similar} more failing {_inputs(self.similar)} with the same kind of difference)"
+        return text
+
+
+def _inputs(k: int) -> str:
+    return "input" if k == 1 else "inputs"
+
+
+# a bracketed index or key in a result path: [3], ['a]'], [1, 2]
+_PATH_INDEX = re.compile(r"\[(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|[^\]'\"])*\]")
+_NUMBER = re.compile(r"(?<![A-Za-z0-9_.])[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?")
+
+
+def _group_key(diff: Difference) -> str:
+    """What two value differences must share to be listed as one: the place in the result
+    (indexes and keys ignored) and the reason (numbers ignored)."""
+    return f"{_PATH_INDEX.sub('[*]', diff.path)}|{_NUMBER.sub('#', diff.reason)}"
 
 
 def _md(s: str) -> str:
@@ -171,6 +192,8 @@ class Report:
                 lines.append(f"- `{_md(repr(m.case))}` → **{m.kind}**")
                 if m.original is not None:
                     lines.append(f"  - shrunk from `{_md(_trim(repr(m.original)))}`")
+                if m.similar:
+                    lines.append(f"  - +{m.similar} more failing {_inputs(m.similar)} with the same kind of difference")
                 lines.append("")
                 lines.append("  ```")
                 lines += ["  " + ln for ln in m.detail.splitlines()]
@@ -185,7 +208,7 @@ class Report:
 
 def _failure_dict(m: Mismatch) -> dict:
     return {"input": repr(m.case), "kind": m.kind, "detail": m.detail,
-            "shrunk_from": repr(m.original) if m.original is not None else None}
+            "shrunk_from": repr(m.original) if m.original is not None else None, "similar": m.similar}
 
 
 class _NoMismatch:
@@ -206,7 +229,7 @@ def _judge(ref: Callable, impl: Callable, case: Case, tol: Tolerance, exceptions
         except Exception as exc:  # noqa: BLE001 - a result rustparity cannot compare is a finding, not a crash
             return Mismatch(case, "compare_error", f"could not compare the results: {type(exc).__name__}: {exc}"), False
         if diff:
-            return Mismatch(case, "value", str(diff)), True
+            return Mismatch(case, "value", str(diff), group=_group_key(diff)), True
         if mutation:
             detail = _mutation(ref, case, (r_args, r_kw), (i_args, i_kw), tol)
             if detail:
@@ -334,12 +357,17 @@ def check(
     threads: int = 0,
     thread_timeout: float = 60.0,
     log_dir: str | Path | None = None,
+    strategies: dict[str, Any] | None = None,
+    stub: str | Path | None = None,
+    group_mismatches: bool = True,
 ) -> Report:
     """Compare ``impl`` against the reference ``ref``.
 
     inputs: iterable of cases. A ``tuple`` is positional args, a ``Case`` gives
         args + kwargs, anything else is a single argument. If omitted, ``n`` cases
-        are generated from ``ref``'s type hints (seeded by ``seed``).
+        are generated from ``ref``'s type hints (seeded by ``seed``); when ``ref`` has none,
+        ``impl``'s are used, and for compiled functions the hints of a ``.pyi`` stub.
+        A Hypothesis strategy is also accepted: ``n`` values are drawn from it.
     exceptions: "type" (same exception class name), "any" (both raise), or
         "message" (same class name and message).
     shrink: reduce each reported failing input to a smaller one that fails the same way.
@@ -350,20 +378,44 @@ def check(
     thread_timeout: seconds to wait for the threads before reporting a possible deadlock.
     log_dir: if the check fails, write a JSON log of the failures to this folder, named
         by date and time (e.g. ``2026-12-17_14-03-05_mymod.mean.json``).
+    strategies: Hypothesis strategies for some parameters, by name, e.g.
+        ``{"text": st.text(alphabet="{}[]0123456789,")}``; the other required parameters are
+        generated from their type hints.
+    stub: path of a ``.pyi`` file to read the type hints from (by default a stub next to the
+        compiled module is found automatically).
+    group_mismatches: list value mismatches that differ in the same way (same place in the
+        result, same kind of difference) once, with a count of the similar inputs.
     """
     if exceptions not in ("type", "any", "message"):
         raise ValueError("exceptions must be 'type', 'any' or 'message'")
     if threads < 0 or threads == 1:
         raise ValueError("threads must be 0 (off) or at least 2")
     tol = Tolerance(rtol, atol, equal_nan, strict_types)
-    cases = [_to_case(x) for x in inputs] if inputs is not None else list(
-        cases_from_signature(ref, n, seed, gen_config))
+    if inputs is not None and strategies:
+        raise ValueError("pass either `inputs=` or `strategies=`, not both")
+    drawn = inputs is not None and is_strategy(inputs)
+    if drawn:
+        inputs = draw(inputs, n, seed)
+    if inputs is not None:
+        cases = [_to_case(x) for x in inputs]
+    else:
+        provided = None
+        if strategies:
+            from hypothesis import strategies as st
+            for name, strat in strategies.items():
+                if not is_strategy(strat):
+                    raise TypeError(f"strategies[{name!r}] is not a Hypothesis strategy: {strat!r}")
+            provided_rows = draw(st.fixed_dictionaries(dict(strategies)), n, seed)
+            provided = {name: [row[name] for row in provided_rows] for name in strategies}
+        cases = _generate_cases(ref, impl, n, seed, gen_config, stub, provided)
 
     report = Report(_name(ref), _name(impl))
     ok_cases: list[Case] = []
     seen: set[tuple[str, str]] = set()
     shown_details: set[tuple[str, str]] = set()  # (kind, detail) of reported failures
     shrink_budget = 3 * max_reported
+
+    groups: dict[str, Mismatch] = {}  # group key -> the reported mismatch it is counted under
 
     for case in cases:
         report.n_cases += 1
@@ -375,18 +427,30 @@ def check(
                 report.n_both_raised += 1
             continue
         report.n_mismatches += 1
+        if group_mismatches and mismatch.group and mismatch.group in groups:
+            if (repr(case), mismatch.kind) not in seen:  # the same input twice is not "another input"
+                seen.add((repr(case), mismatch.kind))
+                groups[mismatch.group].similar += 1
+            continue
         if len(report.mismatches) >= max_reported or (repr(case), mismatch.kind) in seen:
             continue
         seen.add((repr(case), mismatch.kind))
+        group_key_before = mismatch.group
         if mismatch.kind != "value" and (mismatch.kind, mismatch.detail) in shown_details:
             continue  # e.g. the same "ref raised X, impl raised Y" again: counted, not listed twice
         if shrink and shrink_budget <= 0 and any(m.kind == mismatch.kind for m in report.mismatches):
             continue  # out of shrink budget: don't add long unshrunk inputs of a kind already shown
         if shrink and shrink_budget > 0:
             shrink_budget -= 1
-            kind = mismatch.kind
-            small = shrink_case(case, lambda c: (_judge(ref, impl, c, tol, exceptions, check_mutation)[0]
-                                                 or _NONE).kind == kind)
+            kind, group = mismatch.kind, mismatch.group if group_mismatches else ""
+
+            def fails_the_same_way(c: Case) -> bool:
+                m = _judge(ref, impl, c, tol, exceptions, check_mutation)[0] or _NONE
+                # with grouping, keep the kind of difference too (a length bug must not shrink
+                # into an input that shows some other value difference)
+                return m.kind == kind and (not group or getattr(m, "group", "") == group)
+
+            small = shrink_case(case, fails_the_same_way)
             if repr(small) != repr(case):
                 key = (repr(small), kind)
                 if key in seen:
@@ -398,6 +462,13 @@ def check(
                     mismatch = shrunk
         if mismatch.kind != "value" and (mismatch.kind, mismatch.detail) in shown_details:
             continue
+        if group_mismatches and mismatch.group:
+            if mismatch.group in groups:  # the shrunk input differs like one already listed
+                groups[mismatch.group].similar += 1
+                continue
+            groups[mismatch.group] = mismatch
+            if group_key_before and group_key_before != mismatch.group:
+                groups.setdefault(group_key_before, mismatch)
         shown_details.add((mismatch.kind, mismatch.detail))
         report.mismatches.append(mismatch)
 
@@ -420,15 +491,31 @@ def check(
             report.notes.append("thread check skipped: no case returned the same value in both implementations")
 
     if log_dir is not None and not report.ok:
-        settings = {"n": n if inputs is None else None, "seed": seed if inputs is None else None,
-                    "inputs_given": inputs is not None, "rtol": rtol, "atol": atol, "equal_nan": equal_nan,
+        generated = inputs is None or drawn
+        settings = {"n": n if generated else None, "seed": seed if generated else None,
+                    "inputs_given": inputs is not None and not drawn, "inputs_strategy": drawn, "rtol": rtol, "atol": atol, "equal_nan": equal_nan,
                     "strict_types": strict_types, "exceptions": exceptions, "check_mutation": check_mutation,
-                    "threads": threads}
+                    "threads": threads, "strategies": sorted(strategies) if strategies else None,
+                    "stub": str(stub) if stub is not None else None}
         try:
             report.log_path = str(_write_log(report, Path(log_dir), settings))
         except OSError as exc:
             report.notes.append(f"could not write the log to {log_dir}: {exc}")
     return report
+
+
+def _generate_cases(ref: Callable, impl: Callable, n: int, seed: int, config: GenConfig | None,
+                    stub: str | Path | None, provided: dict[str, list] | None) -> list[Case]:
+    """Cases from ``ref``'s type hints; if ``ref`` has none usable, from ``impl``'s (or its stub)."""
+    try:
+        return list(cases_from_signature(ref, n, seed, config, stub=stub, provided=provided))
+    except GenerationError as first:
+        if impl is ref:
+            raise
+        try:
+            return list(cases_from_signature(impl, n, seed, config, stub=stub, provided=provided))
+        except (GenerationError, ValueError):
+            raise first from None
 
 
 def _gil_enabled() -> bool | None:

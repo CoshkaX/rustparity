@@ -168,8 +168,10 @@ def test_mismatches_deduplicated():
         return 0
     def b(x: int) -> int:
         return 1
-    r = check(a, b, inputs=[1, 1, 1, 2], bench=False, shrink=False)
+    r = check(a, b, inputs=[1, 1, 1, 2], bench=False, shrink=False, group_mismatches=False)
     assert r.n_mismatches == 4 and len(r.mismatches) == 2
+    r = check(a, b, inputs=[1, 1, 1, 2], bench=False, shrink=False)  # same difference: grouped
+    assert r.n_mismatches == 4 and len(r.mismatches) == 1 and r.mismatches[0].similar == 1
     r = check(a, b, inputs=[1, 1, 1, 2], bench=False)  # both shrink to (0), shown once
     assert r.n_mismatches == 4 and len(r.mismatches) == 1 and r.mismatches[0].case.args == (0,)
 

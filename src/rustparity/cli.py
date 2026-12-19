@@ -54,6 +54,9 @@ def _check_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument("--threads", type=int, default=0, metavar="N",
                    help="also call the implementation from N threads at once (N >= 2)")
     p.add_argument("--log-dir", metavar="DIR", help="on failure, write a JSON log named by date and time to DIR")
+    p.add_argument("--stub", metavar="FILE.pyi", help="read type hints from this stub file")
+    p.add_argument("--no-group", action="store_true",
+                   help="list every failing input instead of grouping ones that differ the same way")
 
 
 def _parser(command: str) -> argparse.ArgumentParser:
@@ -87,6 +90,7 @@ def _parser(command: str) -> argparse.ArgumentParser:
                        help="comma-separated input sizes (default 10,100,1000,10000,100000)")
         p.add_argument("--svg", help="write a chart to this .svg file")
         p.add_argument("--min-time", type=float, default=0.05, help="seconds of timing per size and side")
+        p.add_argument("--stub", metavar="FILE.pyi", help="read type hints from this stub file")
         _common(p, cases=False)
     return p
 
@@ -134,7 +138,7 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
         except ValueError:
             raise ValueError(f"--sizes must be comma-separated integers, got {args.sizes!r}") from None
         report = scale(load_callable(args.ref), load_callable(args.impl), sizes, seed=args.seed,
-                       min_time=args.min_time, **tol)
+                       min_time=args.min_time, stub=args.stub, **tol)
         if args.svg:
             report.save_svg(args.svg)
         return report, report.ok
@@ -142,7 +146,8 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
     opts = dict(n=args.n, seed=args.seed, exceptions=args.exceptions,
                 gen_config=GenConfig(special_floats=not args.no_special_floats),
                 bench=not args.no_bench, shrink=not args.no_shrink,
-                check_mutation=not args.no_mutation_check, threads=args.threads, log_dir=args.log_dir, **tol)
+                check_mutation=not args.no_mutation_check, threads=args.threads, log_dir=args.log_dir,
+                stub=args.stub, group_mismatches=not args.no_group, **tol)
     if command == "scan":
         from .scan import scan
         report = scan(args.ref, args.impl, only=_names(args.only), exclude=_names(args.exclude) or (), **opts)

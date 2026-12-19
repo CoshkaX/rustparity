@@ -2,7 +2,7 @@
 
 import types
 
-from rustparity import check, scan
+from rustparity import cases_from_signature, check, scan
 
 
 def strict_parse(s: str) -> int:
@@ -60,7 +60,14 @@ def test_value_mismatches_are_still_listed_separately():
     def impl(x: int) -> int:
         return x + 1
 
-    assert len(check(ref, impl, n=100, bench=False, shrink=False).mismatches) == 5
+    r = check(ref, impl, n=100, bench=False, shrink=False, group_mismatches=False)
+    assert len(r.mismatches) == 5
+    # grouped (the default): one entry, the other failing inputs counted under it
+    r = check(ref, impl, n=100, bench=False, shrink=False)
+    assert len(r.mismatches) == 1 and r.n_mismatches == 100
+    distinct = {repr(c) for c in cases_from_signature(ref, 100, 0)}
+    assert r.mismatches[0].similar == len(distinct) - 1
+    assert "more failing inputs with the same kind of difference" in str(r)
 
 
 def test_scan_table_fits_long_function_names():

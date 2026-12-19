@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import numbers
+import threading
 from dataclasses import dataclass
 from typing import Any
 
@@ -155,10 +156,73 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
     try:
         equal = bool(e == a)
     except Exception as exc:  # noqa: BLE001
-        return Difference(path, f"not comparable ({exc})", e, a)
+        d = _compare_ported_object(e, a, tol, path)
+        return d if d is not _NOT_PORTED else Difference(path, f"not comparable ({exc})", e, a)
     if not equal:
+        d = _compare_ported_object(e, a, tol, path)
+        if d is not _NOT_PORTED:
+            return d
         return Difference(path, f"{type(e).__name__} vs {type(a).__name__} not equal", e, a)
     return None
+
+
+_NOT_PORTED = object()
+
+
+def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
+    """Compare two objects of different classes with the same name field by field.
+
+    A port often returns its own class in place of the Python one: a ``#[pyclass]`` named like the
+    reference's ``NamedTuple`` or dataclass, with the same fields. Such objects never compare equal
+    with ``==``, but they agree when every field does. Returns _NOT_PORTED when this does not apply.
+    """
+    if tol.strict_types or type(e) is type(a) or type(e).__name__ != type(a).__name__:
+        return _NOT_PORTED
+    e_fields, a_fields = _field_names(e), _field_names(a)
+    if not e_fields and not a_fields:
+        return _NOT_PORTED
+    if e_fields and a_fields and set(e_fields) != set(a_fields):
+        return Difference(path, f"{type(e).__name__} fields differ", sorted(e_fields), sorted(a_fields))
+    depth = getattr(_PORTED_DEPTH, "value", 0)
+    if depth >= 16:  # e.g. a getter that returns another object of the same class, forever
+        return Difference(path, "objects nested too deeply to compare field by field", e, a)
+    _PORTED_DEPTH.value = depth + 1
+    try:
+        for name in e_fields or a_fields:
+            try:
+                ev, av = getattr(e, name), getattr(a, name)
+            except Exception as exc:  # noqa: BLE001
+                return Difference(f"{path}.{name}", f"cannot read the field ({type(exc).__name__}: {exc})", e, a)
+            d = compare(ev, av, tol, f"{path}.{name}")
+            if d:
+                return d
+        return None
+    finally:
+        _PORTED_DEPTH.value = depth
+
+
+_PORTED_DEPTH = threading.local()  # nesting of _compare_ported_object, per thread
+
+
+def _field_names(x: Any) -> list[str]:
+    """Public data fields: a NamedTuple's or dataclass's fields, else stored attributes:
+    ``#[pyo3(get)]`` getters and ``__slots__`` on the class, and the instance ``__dict__``.
+    Python properties are left out: they can compute anything (or have side effects)."""
+    if isinstance(x, tuple) and hasattr(type(x), "_fields"):
+        return list(type(x)._fields)
+    if dataclasses.is_dataclass(x) and not isinstance(x, type):
+        return [f.name for f in dataclasses.fields(x)]
+    names: list[str] = []
+    for klass in type(x).__mro__[:-1]:  # skip object
+        for name, attr in vars(klass).items():
+            if name.startswith("_") or name in names:
+                continue
+            if type(attr).__name__ in ("getset_descriptor", "member_descriptor"):
+                names.append(name)
+    for name in getattr(x, "__dict__", {}) or {}:
+        if not name.startswith("_") and name not in names:
+            names.append(name)
+    return names
 
 
 def _is_nan(x: Any) -> bool:

@@ -7,6 +7,8 @@ are where ports usually diverge.
 
 from __future__ import annotations
 
+import collections.abc
+import datetime as dt
 import inspect
 import math
 import random
@@ -16,10 +18,33 @@ import typing
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Callable, Iterator
 
+from ._stubs import _MISSING  # a parameter without a type hint
+
 try:
     import numpy as np
 except ImportError:  # pragma: no cover
     np = None  # type: ignore[assignment]
+
+
+_ABSTRACT = {  # abstract types common in stubs -> the concrete type generated for them
+    collections.abc.Sequence: list, collections.abc.MutableSequence: list,
+    collections.abc.Iterable: list, collections.abc.Collection: list,
+    collections.abc.Mapping: dict, collections.abc.MutableMapping: dict,
+    collections.abc.Set: set, collections.abc.MutableSet: set,
+}
+
+
+def _concrete(hint: Any) -> Any:
+    """``Sequence[int]`` -> ``list[int]``, ``Mapping[str, int]`` -> ``dict[str, int]``, ..."""
+    origin = typing.get_origin(hint) or hint
+    try:
+        target = _ABSTRACT.get(origin)
+    except TypeError:  # unhashable hint
+        return hint
+    if target is None:
+        return hint
+    args = typing.get_args(hint)
+    return target[args] if args else target
 
 
 class GenerationError(TypeError):
@@ -67,12 +92,13 @@ class Generator:
 
     def value(self, hint: Any) -> Any:
         r, cfg = self.rng, self.cfg
+        hint = _concrete(hint)
         origin, args = typing.get_origin(hint), typing.get_args(hint)
 
         if hint is Any or hint is inspect.Parameter.empty:
             raise GenerationError("cannot generate a value without a type hint; pass explicit inputs")
         if origin is typing.Union or (sys.version_info >= (3, 10) and origin is types.UnionType):
-            return self.value(r.choice(args))
+            return self._union(args)
         if origin is typing.Literal:
             return r.choice(args)
         if hint is type(None) or hint is None:
@@ -95,6 +121,12 @@ class Generator:
         if hint is bytes:
             n = 0 if self._edge() else r.randint(0, cfg.max_len)
             return bytes(r.randrange(256) for _ in range(n))
+        if hint is bytearray:
+            return bytearray(self.value(bytes))
+        if hint is complex:
+            return complex(self.value(float), self.value(float))
+        if hint in (dt.datetime, dt.date, dt.time, dt.timedelta):
+            return self._datetime(hint)
         if origin in (list, typing.List) or hint is list:
             inner = args[0] if args else int
             n = 0 if self._edge() else r.randint(0, cfg.max_len)
@@ -120,6 +152,40 @@ class Generator:
         if np is not None and isinstance(hint, type) and issubclass(hint, np.generic):
             return self._np_scalar(hint)
         raise GenerationError(f"no generator for type hint {hint!r}; pass explicit inputs")
+
+    def _union(self, args: tuple) -> Any:
+        """A value of one member of a Union, chosen among the members that can be generated
+        (``bytes | memoryview`` gives bytes: memoryviews cannot be deep-copied)."""
+        first = self.rng.choice(args)  # one draw, as before, so seeds give the same cases as in 0.5
+        for option in [first, *(a for a in args if a is not first)]:
+            try:
+                return self.value(option)
+            except GenerationError:
+                continue
+        raise GenerationError(f"no generator for any member of Union{list(args)!r}; pass explicit inputs")
+
+    def _datetime(self, hint: type) -> Any:
+        """Naive dates and times across the whole supported range, with the usual edge cases."""
+        r = self.rng
+        if hint is dt.timedelta:
+            if self._edge():
+                return r.choice([dt.timedelta(0), dt.timedelta(microseconds=1), dt.timedelta(microseconds=-1),
+                                 dt.timedelta(days=1), dt.timedelta.min, dt.timedelta.max])
+            return dt.timedelta(days=r.randint(-100_000, 100_000), seconds=r.randrange(86_400),
+                                microseconds=r.randrange(1_000_000))
+        if hint is dt.time:
+            if self._edge():
+                return r.choice([dt.time.min, dt.time.max, dt.time(12)])
+            return dt.time(r.randrange(24), r.randrange(60), r.randrange(60), r.randrange(1_000_000))
+        if self._edge():
+            day = r.choice([dt.date.min, dt.date.max, dt.date(1970, 1, 1), dt.date(2000, 2, 29),
+                            dt.date(1900, 3, 1), dt.date(2038, 1, 19), dt.date(1969, 12, 31)])
+        else:
+            day = dt.date.fromordinal(r.randint(1, dt.date.max.toordinal()))
+        if hint is dt.date:
+            return day
+        moment = self._datetime(dt.time) if not self._edge() else r.choice([dt.time.min, dt.time.max])
+        return dt.datetime.combine(day, moment)
 
     def _np_scalar(self, scalar: type) -> Any:
         """A numpy scalar such as ``np.float32(1.5)``, within the range of its type."""
@@ -166,6 +232,7 @@ class Generator:
         if n < 0:
             raise ValueError("size must be >= 0")
         r = self.rng
+        hint = _concrete(hint)
         origin, args = typing.get_origin(hint), typing.get_args(hint)
         if origin is typing.Union or (sys.version_info >= (3, 10) and origin is types.UnionType):
             sized = [a for a in args if is_sized_hint(a)]
@@ -281,6 +348,7 @@ def _find_np_scalar(args: tuple) -> Any:
 
 def is_sized_hint(hint: Any) -> bool:
     """True if values of this type have a length that :meth:`Generator.sized` controls."""
+    hint = _concrete(hint)
     origin, args = typing.get_origin(hint), typing.get_args(hint)
     if origin is typing.Union or (sys.version_info >= (3, 10) and origin is types.UnionType):
         return any(is_sized_hint(a) for a in args)
@@ -293,28 +361,97 @@ def is_sized_hint(hint: Any) -> bool:
     return np is not None and _is_ndarray(hint, origin)
 
 
-def _required_param_hints(fn: Callable) -> tuple[list[Any], dict[str, Any]]:
-    """Type hints of the required parameters: (positional, keyword-only by name)."""
-    sig = inspect.signature(fn)
+_PROVIDED = object()  # marks a parameter whose values come from `strategies=` instead of its type hint
+
+
+def _runtime_params(fn: Callable) -> tuple[list[tuple[str, Any, Any, bool]] | None, Exception | None, bool, bool]:
+    """(name, kind, hint or _MISSING, required) from the live signature, the hint-resolution error,
+    whether any parameter carries an annotation, and whether it takes *args / **kwargs.
+    The list is None when there is no signature."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):  # e.g. a compiled function without a text signature
+        return None, None, False, False
     resolve_error: Exception | None = None
     try:
         hints = typing.get_type_hints(fn)
     except Exception as exc:  # noqa: BLE001 - e.g. a forward reference to an undefined name
         hints, resolve_error = {}, exc
-    params = [p for p in sig.parameters.values()
-              if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty]
-    for p in params:  # callable objects, functools.partial, ...: use the signature's annotations
-        if p.name not in hints and p.annotation is not p.empty and not isinstance(p.annotation, str):
-            hints[p.name] = p.annotation
-    missing = [p.name for p in params if p.name not in hints]
-    if missing and resolve_error is not None and any(p.annotation is not p.empty for p in params):
+    out, annotated, variadic = [], False, False
+    for p in sig.parameters.values():
+        if p.kind not in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY):
+            variadic = True
+            annotated = annotated or p.annotation is not p.empty
+            continue
+        annotated = annotated or p.annotation is not p.empty
+        hint = hints.get(p.name, _MISSING)
+        if hint is _MISSING and p.annotation is not p.empty and not isinstance(p.annotation, str):
+            hint = p.annotation  # callable objects, functools.partial, ...: the signature's annotations
+        out.append((p.name, p.kind, hint, p.default is p.empty))
+    return out, resolve_error, annotated, variadic
+
+
+def _param_plan(fn: Callable, stub: Any = None, provided: Any = ()) -> list[tuple[str, Any, Any, bool]]:
+    """The parameters to fill for each case, as (name, kind, hint, required); hint is _PROVIDED for names in
+    ``provided``. Required parameters come from the live signature, or from a ``.pyi`` stub when the
+    function carries no annotations (compiled functions)."""
+    from ._stubs import StubError, stub_params
+
+    provided = set(provided)
+    params, resolve_error, annotated, variadic = _runtime_params(fn)
+    source = ""
+
+    def incomplete(ps: list) -> list[str]:
+        return [n for n, _k, h, req in ps if req and n not in provided and h is _MISSING]
+
+    if params is None or (not annotated and (incomplete(params) or variadic)):
+        try:
+            found = stub_params(fn, stub)
+        except StubError as exc:
+            raise GenerationError(f"{_fn_name(fn)}: {exc}") from None
+        if found is not None:
+            path, sps = found
+            from_stub = [(sp.name, sp.kind, sp.hint, sp.required) for sp in sps]
+            if params is not None and not variadic:
+                # generated positional arguments are passed by position, so only their number must
+                # match (stubs often write positional-only names as __x); keyword-only ones by name
+                def shape(ps: list) -> tuple[int, set]:
+                    kw = inspect.Parameter.KEYWORD_ONLY
+                    return (sum(1 for _n, k, _h, req in ps if req and k != kw),
+                            {n for n, k, _h, req in ps if req and k == kw})
+                if shape(params) != shape(from_stub):
+                    live = [n for n, _k, _h, req in params if req]
+                    declared = [n for n, _k, _h, req in from_stub if req]
+                    raise GenerationError(
+                        f"{_fn_name(fn)}: the stub {path.name} declares required parameters {declared}, "
+                        f"but the function takes {live}; fix the stub or pass `inputs=`")
+            params, source = from_stub, f" in {path.name}"
+    if params is None:
+        raise GenerationError(f"{_fn_name(fn)}: cannot read its signature and found no .pyi stub for it. "
+                              "Pass `inputs=` or `strategies=`, or `stub=` with the path of a .pyi file.")
+    unknown = provided - {n for n, *_ in params}
+    if unknown:
+        raise ValueError(f"{_fn_name(fn)}: `strategies=` names parameters it does not have: {sorted(unknown)}")
+    for n, k, _h, req in params:
+        if n in provided and not req and k == inspect.Parameter.POSITIONAL_ONLY:
+            raise ValueError(f"{_fn_name(fn)}: cannot pass the optional positional-only parameter {n!r} "
+                             "through `strategies=`")
+    missing = incomplete(params)
+    if missing and resolve_error is not None and annotated:
         raise GenerationError(f"{_fn_name(fn)}: cannot resolve the type hints "
                               f"({type(resolve_error).__name__}: {resolve_error}). Pass `inputs=`.")
     if missing:
-        raise GenerationError(f"{_fn_name(fn)}: parameters without type hints: {missing}. "
-                              "Annotate them or pass `inputs=`.")
-    positional = [hints[p.name] for p in params if p.kind != p.KEYWORD_ONLY]
-    keyword = {p.name: hints[p.name] for p in params if p.kind == p.KEYWORD_ONLY}
+        hint = ("Annotate them, add a .pyi stub, or pass `inputs=` / `strategies=`." if not source
+                else "Add annotations to the stub or pass `inputs=` / `strategies=`.")
+        raise GenerationError(f"{_fn_name(fn)}: parameters without type hints{source}: {missing}. {hint}")
+    return [(n, k, _PROVIDED if n in provided else h, req) for n, k, h, req in params if req or n in provided]
+
+
+def _required_param_hints(fn: Callable, stub: Any = None) -> tuple[list[Any], dict[str, Any]]:
+    """Type hints of the required parameters: (positional, keyword-only by name)."""
+    plan = _param_plan(fn, stub)
+    positional = [h for _n, k, h, _r in plan if k != inspect.Parameter.KEYWORD_ONLY]
+    keyword = {n: h for n, k, h, _r in plan if k == inspect.Parameter.KEYWORD_ONLY}
     return positional, keyword
 
 
@@ -322,17 +459,35 @@ def _fn_name(fn: Callable) -> str:
     return getattr(fn, "__name__", None) or type(fn).__name__
 
 
-def cases_from_signature(fn: Callable, n: int, seed: int = 0, config: GenConfig | None = None) -> Iterator[Case]:
-    """Yield ``n`` Cases for ``fn`` based on its parameter annotations (keyword-only ones included)."""
-    positional, keyword = _required_param_hints(fn)
+def cases_from_signature(fn: Callable, n: int, seed: int = 0, config: GenConfig | None = None, *,
+                         stub: Any = None, provided: dict[str, list] | None = None) -> Iterator[Case]:
+    """Yield ``n`` Cases for ``fn`` based on its parameter annotations (keyword-only ones included).
+
+    stub: path of a .pyi file to read the annotations from when ``fn`` has none.
+    provided: values to use for some parameters instead of generating them, by parameter name
+        (one list per name, all the same length; case ``i`` uses item ``i % len``).
+    """
+    provided = provided or {}
+    plan = _param_plan(fn, stub, provided)
     gen = Generator(seed, config)
-    for _ in range(n):
-        yield Case(tuple(gen.value(h) for h in positional), {k: gen.value(h) for k, h in keyword.items()})
+    P = inspect.Parameter
+    for i in range(n):
+        args, kwargs = [], {}
+        for name, kind, hint, required in plan:
+            value = provided[name][i % len(provided[name])] if hint is _PROVIDED else gen.value(hint)
+            # required positional parameters come first, so they can go by position; an optional
+            # one (only present when given through `strategies=`) goes by name
+            if kind == P.KEYWORD_ONLY or not required:
+                kwargs[name] = value
+            else:
+                args.append(value)
+        yield Case(tuple(args), kwargs)
 
 
-def case_for_size(fn: Callable, size: int, seed: int = 0, config: GenConfig | None = None) -> Case:
+def case_for_size(fn: Callable, size: int, seed: int = 0, config: GenConfig | None = None, *,
+                  stub: Any = None) -> Case:
     """One Case for ``fn`` in which every size-dependent argument has exactly ``size`` elements."""
-    positional, keyword = _required_param_hints(fn)
+    positional, keyword = _required_param_hints(fn, stub)
     if not any(is_sized_hint(h) for h in [*positional, *keyword.values()]):
         raise GenerationError(f"{getattr(fn, '__name__', fn)}: no list/str/dict/array parameter to scale; "
                               "pass `make_input=`.")

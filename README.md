@@ -61,15 +61,31 @@ The only runtime dependency is `numpy`.
 | `torch.Tensor`, JAX arrays, CuPy arrays | converted to numpy (torch/jax/cupy are never imported by rustparity) |
 | `pandas` / `polars` `DataFrame` and `Series` | column names, then column-by-column (the index is not compared) |
 | dataclasses | field by field, with the same tolerance and NaN rules |
+| a port's own class (e.g. a `#[pyclass]`) in place of the reference's `NamedTuple`, dataclass or class of the same name | field by field when `==` says they differ (`#[pyo3(get)]` fields, slots and instance attributes); not with `strict_types=True` |
 | exceptions | same class name (`"type"`), both raise (`"any"`), or class + message (`"message"`). A Rust panic counts as an exception named `PanicException` |
 
 Differences come with a path such as `$['scores'][3]` or `$[1, 2]`, so you can see where the results diverged.
 
 ## Input generation
 
-When you don't pass `inputs=`, `rustparity` reads the reference function's type hints and generates `n` deterministic cases (set the seed with `seed=`). Required keyword-only parameters (`def f(x, *, k)`) are generated too and passed by keyword. Edge cases are mixed in on purpose: `0`, `±1`, the integer range limits, empty containers, `inf`, `-inf`, `nan`, `-0.0`, and subnormal floats. Strings include Turkish characters, emoji, tabs, and newlines.
+When you don't pass `inputs=`, `rustparity` reads the reference function's type hints (or, if it has none, the implementation's) and generates `n` deterministic cases (set the seed with `seed=`). Required keyword-only parameters (`def f(x, *, k)`) are generated too and passed by keyword. Edge cases are mixed in on purpose: `0`, `±1`, the integer range limits, empty containers, `inf`, `-inf`, `nan`, `-0.0`, and subnormal floats. Strings include Turkish characters, emoji, tabs, and newlines.
 
-Supported hints: `int`, `float`, `bool`, `str`, `bytes`, `None`, `Optional`/`Union`, `Literal`, `list[T]`, `tuple[...]`, `dict[K, V]`, `set[T]`, `frozenset[T]`, dataclasses (built from their field types), `np.ndarray`, `npt.NDArray[np.int32]` (and other numeric and bool dtypes), shape hints such as `np.ndarray[tuple[int, int], np.dtype[np.float64]]` (2-D), and numpy scalars such as `np.float32`.
+Supported hints: `int`, `float`, `complex`, `bool`, `str`, `bytes`, `None`, `datetime.date` / `datetime` / `time` / `timedelta` (naive, across the whole range, with leap days and the min/max values as edge cases), `Optional`/`Union`, `Literal`, `list[T]`, `tuple[...]`, `dict[K, V]`, `set[T]`, `frozenset[T]`, dataclasses (built from their field types), `np.ndarray`, `npt.NDArray[np.int32]` (and other numeric and bool dtypes), shape hints such as `np.ndarray[tuple[int, int], np.dtype[np.float64]]` (2-D), and numpy scalars such as `np.float32`. Abstract types common in stubs are generated as their concrete counterpart: `Sequence[T]` and `Iterable[T]` as lists, `Mapping[K, V]` as dicts, `AbstractSet[T]` as sets.
+
+### Type hints from `.pyi` stubs
+
+Compiled functions carry no annotations, but most PyO3 packages ship a stub file. rustparity reads it, so you don't need a typed Python reference or a wrapper:
+
+```python
+# my_ext.pyi, installed by maturin as my_ext/__init__.pyi
+def tokenize(text: str, *, lowercase: bool = False) -> list[str]: ...
+```
+
+```python
+rustparity.check(legacy.tokenize, my_ext.tokenize)  # legacy.tokenize has no hints: the stub's are used
+```
+
+Stubs are looked up next to the compiled module (`_core.pyi` for `_core.cpython-312-...so`, or the package's `__init__.pyi`) and in `<package>-stubs` folders. Pass `stub="path/to/file.pyi"` (CLI: `--stub`) to use another one. The stub is parsed, not run; only its imports and annotations are evaluated. If its required parameters don't match the function's, rustparity says so instead of guessing.
 
 You can tune generation, for example to match a Rust `i32` argument:
 
@@ -83,6 +99,15 @@ To supply your own cases, pass `inputs=`. Each item can be a tuple (positional a
 ```python
 from rustparity import Case
 rustparity.check(ref, impl, inputs=[([1.0, 2.0],), Case(([3.0],), {"ddof": 1})])
+```
+
+When random values of the right type are not enough (a parser fed random strings mostly sees invalid input), give a [Hypothesis](https://hypothesis.readthedocs.io) strategy for the parameters that need it. The others are still generated from their type hints, and the same `seed` gives the same cases:
+
+```python
+from hypothesis import strategies as st
+json_text = st.recursive(st.none() | st.integers() | st.text(), lambda c: st.lists(c) | st.dictionaries(st.text(), c)).map(json.dumps)
+rustparity.check(json.loads, my_ext.loads, strategies={"s": json_text})
+rustparity.check(ref, impl, inputs=st.tuples(st.integers(), st.text()))  # or one strategy for all arguments
 ```
 
 Inputs are deep-copied before each call, so an implementation that mutates its arguments can't affect the other one. Changing an argument in place is still compared, though: see [In-place changes](#in-place-changes).
@@ -102,6 +127,20 @@ A failing input found among random cases is often long and noisy. rustparity aut
 ```
 
 Pass `shrink=False` to turn this off.
+
+Failures that differ in the same way are listed once. Two failures count as the same when the difference is at the same place in the result (list indexes and dict keys ignored) and has the same reason (numbers ignored), so a port that turns every `NaN` into `None` gives one entry instead of five:
+
+```
+[FAIL] my_ext.clean vs reference.clean: 174/200 cases match
+  - input ([nan],)  (shrunk from ([nan, 836468.6635702637, 935599.9898403429, 783321.319641365, -721452.589603...)
+      value: at $[0]: float vs NoneType not equal
+      expected: nan
+      actual:   None
+      (+25 more failing inputs with the same kind of difference)
+  (26 failing cases in total, 1 distinct shown)
+```
+
+Pass `group_mismatches=False` (CLI: `--no-group`) to list each failing input separately.
 
 ## In-place changes
 
@@ -203,7 +242,7 @@ def test_mean_parity(xs):
     assert_same(mean_py, my_rust_ext.mean, xs, tolerance=Tolerance(rtol=1e-9))
 ```
 
-Use `check` when you also want the speedup numbers or don't want to write strategies. Use `assert_same` inside your existing Hypothesis tests.
+Use `check` when you also want the speedup numbers or don't want to write strategies. Use `assert_same` inside your existing Hypothesis tests. `check` also takes strategies directly (`inputs=` or `strategies=`, see [Input generation](#input-generation)), but not from inside a running `@given` test.
 
 ## pytest
 
@@ -236,7 +275,7 @@ rustparity scale reference.py:parse my_ext:parse --svg chart.svg   # timing acro
 rustparity scan reference.py my_ext --threads 8 --log-dir logs      # also from 8 threads; log failures
 ```
 
-Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h` or `rustparity scale -h` to see all options. Common ones are `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--no-mutation-check`, `--format {text,markdown,json}` and `-o FILE`.
+Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h` or `rustparity scale -h` to see all options. Common ones are `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--no-mutation-check`, `--format {text,markdown,json}` and `-o FILE`.
 
 ## In CI: reports for pull requests
 
