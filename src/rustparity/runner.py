@@ -481,10 +481,10 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
     else:
         provided = None
         if strategies:
-            from hypothesis import strategies as st
             for name, strat in strategies.items():
                 if not is_strategy(strat):
                     raise TypeError(f"strategies[{name!r}] is not a Hypothesis strategy: {strat!r}")
+            from hypothesis import strategies as st  # installed: the values above are its strategies
             provided_rows = draw(st.fixed_dictionaries(dict(strategies)), n, seed)
             provided = {name: [row[name] for row in provided_rows] for name in strategies}
         cases = _generate_cases(ref, impl, n, seed, gen_config, stub, provided)

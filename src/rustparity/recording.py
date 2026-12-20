@@ -29,6 +29,9 @@ from .generate import Case
 
 FORMAT = "rustparity-calls"
 VERSION = 1
+# Files start with these bytes, checked before anything is unpickled: a file that is not a
+# recording (or a source file passed by mistake) is rejected without running pickle on it.
+MAGIC = b"RUSTPARITY-CALLS\n"
 
 
 def _recording_enabled() -> bool:
@@ -87,7 +90,7 @@ class _Recorder:
                                "created": datetime.now(timezone.utc).isoformat(timespec="seconds")},
                               protocol=pickle.HIGHEST_PROTOCOL)
         tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_bytes(header)
+        tmp.write_bytes(MAGIC + header)
         try:
             os.link(tmp, self.path)  # fails if the file exists: someone else created it first
         except FileExistsError:
@@ -99,7 +102,7 @@ class _Recorder:
                 pass
             else:
                 with os.fdopen(fd, "wb") as f:
-                    f.write(header)
+                    f.write(MAGIC + header)
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -156,6 +159,8 @@ def load_calls(path: str | os.PathLike, *, limit: int | None = None, unique: boo
     cases: list[Case] = []
     seen: set[str] = set()
     with open(path, "rb") as f:
+        if f.read(len(MAGIC)) != MAGIC:
+            raise ValueError(f"{path} is not a rustparity call recording")
         try:
             header = pickle.load(f)
         except Exception as exc:  # noqa: BLE001

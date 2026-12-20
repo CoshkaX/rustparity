@@ -189,7 +189,8 @@ def check_class(
         if not by_param:
             continue
         from hypothesis import strategies as st
-        count = n if owner == INIT else max(1, n * steps)
+        # at most 2000 draws per method (cycled): drawing is linear, ~0.25 ms per value
+        count = min(n if owner == INIT else max(1, n * steps), 2000)
         rows = draw(st.fixed_dictionaries(dict(by_param)), count, seed)
         provided[owner] = {p: [row[p] for row in rows] for p in by_param}
 

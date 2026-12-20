@@ -129,7 +129,7 @@ def test_load_options_and_bad_files(tmp_path):
     (tmp_path / "junk").write_bytes(b"\x00\x01")
     with pytest.raises(ValueError, match="not a rustparity call recording"):
         load_calls(tmp_path / "junk")
-    (tmp_path / "new.calls").write_bytes(pickle.dumps({"format": "rustparity-calls", "version": 99}))
+    (tmp_path / "new.calls").write_bytes(b"RUSTPARITY-CALLS\n" + pickle.dumps({"format": "rustparity-calls", "version": 99}))
     with pytest.raises(ValueError, match="newer rustparity"):
         load_calls(tmp_path / "new.calls")
 
@@ -209,3 +209,12 @@ def test_recording_path_is_fixed_when_decorated(tmp_path, monkeypatch):
     f(2)
     assert len(load_calls(tmp_path / "calls" / "x.calls")) == 2
     assert not (tmp_path / "sub" / "calls").exists()
+
+
+def test_files_that_are_not_recordings_are_never_unpickled(tmp_path):
+    # a pickle that would import a module: rejected by the magic bytes before pickle runs
+    (tmp_path / "evil.calls").write_bytes(b"cos\nsystem\n(S'echo hi'\ntR.")
+    (tmp_path / "src.py").write_text("class Stack:\n    pass\n")
+    for name in ("evil.calls", "src.py"):
+        with pytest.raises(ValueError, match="not a rustparity call recording"):
+            load_calls(tmp_path / name)
