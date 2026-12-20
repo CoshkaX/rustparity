@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import numbers
+import re
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -195,6 +196,16 @@ def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
         if tol.strict_types or type(e).__name__ != type(a).__name__:
             return _NOT_PORTED
         e_fields, a_fields = _field_names(e), _field_names(a)
+        if not e_fields and not a_fields:
+            # no public data on either side (whenever's TimeDelta keeps it private): value objects
+            # usually show their whole value in repr(), so compare that, unless it is the default
+            # "<X object at 0x...>", which says nothing
+            r_e, r_a = _safe_repr(e), _safe_repr(a)
+            if r_e is None or r_a is None:
+                return _NOT_PORTED
+            if r_e == r_a:
+                return None
+            return Difference(path, f"{type(e).__name__} objects differ (compared by repr)", e, a)
     if not e_fields and not a_fields:
         return _NOT_PORTED
     if e_fields and a_fields and set(e_fields) != set(a_fields):
@@ -225,6 +236,18 @@ def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
     finally:
         _PORTED_DEPTH.value = depth
         active.discard(pair)
+
+
+_DEFAULT_REPR = re.compile(r"^<.* at 0x[0-9a-fA-F]+>$")
+
+
+def _safe_repr(x: Any) -> str | None:
+    """repr(x), or None if it fails or is the uninformative default object repr."""
+    try:
+        text = repr(x)
+    except Exception:  # noqa: BLE001
+        return None
+    return None if _DEFAULT_REPR.match(text) else text
 
 
 def _is_getter(x: Any, name: str) -> bool:

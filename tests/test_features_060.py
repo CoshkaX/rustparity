@@ -549,3 +549,36 @@ def test_shrinking_keeps_the_length_of_tuples():
     r = check(ref, impl, inputs=[([(1, 2, 3), (4, 5, 60), (7, 8, 9)],)], bench=False)
     small = r.mismatches[0].case.args[0]
     assert all(len(e) == 3 for e in small) and len(small) == 1
+
+
+def test_ported_objects_with_only_private_state_are_compared_by_repr():
+    # from testing whenever: Python and Rust TimeDelta keep their state private
+    from rustparity import Tolerance, compare
+
+    def make(name):
+        class Delta:
+            __slots__ = ("_secs",)
+
+            def __init__(self, secs):
+                self._secs = secs
+
+            def __eq__(self, other):
+                return isinstance(other, Delta) and other._secs == self._secs
+
+            __hash__ = None
+
+            def __repr__(self):
+                return f"Delta({self._secs}s)"
+        Delta.__name__ = name
+        return Delta
+
+    Py, Rs = make("Delta"), make("Delta")
+    assert compare(Py(5), Rs(5)) is None
+    d = compare(Py(5), Rs(6))
+    assert d is not None and "compared by repr" in d.reason
+    assert compare(Py(5), Rs(5), Tolerance(strict_types=True)) is not None
+
+    class Opaque:  # default repr: nothing to compare, still different
+        pass
+    Other = type("Opaque", (), {})
+    assert compare(Opaque(), Other()) is not None
