@@ -1,5 +1,6 @@
 """0.6.0: type hints from .pyi stubs, Hypothesis strategies, grouped mismatches."""
 
+from pathlib import Path
 import importlib
 import sys
 import textwrap
@@ -364,7 +365,7 @@ def test_log_records_seed_for_strategy_inputs(tmp_path):
     def impl(x):
         return x + 1 if x > 5 else x
     r = check(ref, impl, inputs=st.integers(0, 100), n=50, seed=7, bench=False, log_dir=tmp_path)
-    settings = json.loads(open(r.log_path).read())["settings"]
+    settings = json.loads(Path(r.log_path).read_text(encoding="utf-8"))["settings"]
     assert settings["inputs_strategy"] is True and settings["seed"] == 7 and settings["n"] == 50
 
 
