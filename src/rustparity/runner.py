@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterable
 from ._errors import is_result
 from .compare import Difference, Tolerance, compare
 from ._hypothesis import draw, is_strategy
+from ._stubs import require_stub
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .generate import Case, GenConfig, GenerationError, cases_from_signature
 from .shrink import shrink_case
@@ -295,6 +296,14 @@ def _verdict(ref: Callable, case: Case, r_res: tuple[bool, Any, tuple, dict], i_
 _DEFAULT_INVOKER = Invoker()
 
 
+def _check_counts(**counts: int) -> None:
+    """Reject negative counts (and a bench_repeat / repeat below 1) up front."""
+    for name, value in counts.items():
+        least = 1 if name in ("bench_repeat", "repeat") else 0
+        if value < least:
+            raise ValueError(f"{name} must be at least {least} (got {value!r})")
+
+
 def _to_case(item: Any) -> Case:
     if isinstance(item, Case):
         return item
@@ -451,6 +460,8 @@ def check(
         raise ValueError("exceptions must be 'type', 'any' or 'message'")
     if threads < 0 or threads == 1:
         raise ValueError("threads must be 0 (off) or at least 2")
+    _check_counts(n=n, max_reported=max_reported, bench_repeat=bench_repeat)
+    require_stub(stub)
     tol = Tolerance(rtol, atol, equal_nan, strict_types)
     if run_async is None:
         run_async = wants_async(ref, impl)

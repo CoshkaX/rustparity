@@ -19,6 +19,7 @@ from typing import Any, Callable, Sequence
 from xml.sax.saxutils import escape
 
 from ._errors import is_result
+from ._stubs import require_stub
 from ._invoke import Invoker, wants_async
 from .compare import Tolerance, compare
 from .generate import Case, GenConfig, GenerationError, case_for_size
@@ -270,6 +271,11 @@ def scale(
     tol = Tolerance(rtol, atol, equal_nan, strict_types)
     if noise < 0:
         raise ValueError("noise must be >= 0")
+    if min_time < 0:
+        raise ValueError("min_time must be >= 0")
+    from .runner import _check_counts
+    _check_counts(repeat=repeat)
+    require_stub(stub)
     report = ScalingReport(_name(ref), _name(impl), noise=noise)
     with Invoker(wants_async(ref, impl)) as invoker:
         _measure(report, ref, impl, sizes, make_input, seed, cfg, stub, tol, min_time, repeat, invoker)

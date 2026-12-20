@@ -19,9 +19,10 @@ from typing import Any, Callable, Iterable
 
 from ._errors import is_result
 from ._hypothesis import draw, is_strategy
+from ._stubs import require_stub
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .compare import Difference, Tolerance, _field_names, _short, compare
-from .generate import Case, GenConfig, GenerationError, Generator, _case_from_plan, _param_plan
+from .generate import Case, GenConfig, GenerationError, Generator, _PROVIDED, _case_from_plan, _param_plan
 from .runner import Mismatch, Report, _copy_inputs, _name, _to_case, _verdict
 from .shrink import shrink_case
 
@@ -87,7 +88,12 @@ def _plan(targets: list[Callable], stub: Any, provided: Iterable[str]) -> list:
     first: Exception | None = None
     for target in targets:
         try:
-            return _param_plan(target, stub, provided)
+            plan = _param_plan(target, stub, provided)
+            probe = Generator(0)
+            for _, _, hint, _ in plan:  # a hint without a generator (an Enum, say) fails here, not mid-run
+                if hint is not _PROVIDED:
+                    probe.value(hint)
+            return plan
         except (GenerationError, ValueError) as exc:
             if first is None:
                 first = exc
@@ -140,8 +146,9 @@ def check_class(
             raise TypeError(f"check_class compares classes, but {label} is {cls!r}; use check() for functions")
     if exceptions not in ("type", "any", "message"):
         raise ValueError("exceptions must be 'type', 'any' or 'message'")
-    if n < 0 or steps < 0:
-        raise ValueError("n and steps must not be negative")
+    from .runner import _check_counts
+    _check_counts(n=n, steps=steps, max_reported=max_reported, bench_repeat=bench_repeat)
+    require_stub(stub)
     strategies = dict(strategies or {})
     for owner, by_param in strategies.items():
         for pname, strat in by_param.items():
@@ -178,7 +185,7 @@ def check_class(
         except GenerationError as exc:
             skipped.append(f"{name} ({exc})")
     if skipped:
-        report.notes.append("methods skipped for lack of type hints: " + "; ".join(skipped))
+        report.notes.append("methods skipped (no type hints, or no generator for a hint): " + "; ".join(skipped))
     callable_names = [m for m in names if m in plans]
     if not callable_names:
         report.notes.append("no methods to call: only the constructors and the objects' state were compared")
@@ -311,8 +318,8 @@ class _Runner:
 
     def _fields(self, r_obj: Any, i_obj: Any) -> Difference | str | None:
         """The first difference in the public attributes the two objects share, or None."""
-        i_names = set(_field_names(i_obj))
-        for name in [x for x in _field_names(r_obj) if x in i_names]:
+        i_names = set(_state_names(i_obj))
+        for name in [x for x in _state_names(r_obj) if x in i_names]:
             got = []
             for obj in (r_obj, i_obj):
                 try:
@@ -345,6 +352,18 @@ class _Runner:
         elif group:
             group = f"{step}|{group}"
         return Mismatch(cut, kind, str(detail), group=group)  # type: ignore[arg-type]
+
+
+def _state_names(obj: Any) -> list[str]:
+    """Public data of an object for the state comparison: stored attributes and getters, plus
+    public properties. A Python class's ``@property`` is the counterpart of a ``#[getter]``, and
+    methods are the only thing check_class calls, so properties are read here."""
+    names = list(_field_names(obj))
+    for klass in type(obj).__mro__[:-1]:
+        for name, attr in vars(klass).items():
+            if not name.startswith("_") and name not in names and isinstance(attr, property):
+                names.append(name)
+    return names
 
 
 def _run_all(runner: _Runner, sequences: list[CallSequence], report: Report, max_reported: int,

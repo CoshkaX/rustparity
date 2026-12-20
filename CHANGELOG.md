@@ -28,7 +28,14 @@
 - Generators, frames, functions and other interpreter objects inside a result are no longer compared attribute by attribute.
 - The count of similar failures keeps going after `max_reported` failures are listed, and inputs that shrink to a listed failure are counted with it.
 - `check_class` reports a method that returns its own object on one side and another object on the other (`copy()` returning `self`), even when the values agree.
-- A stub passed with `stub=` that cannot be parsed is an error instead of being skipped.
+- A stub passed with `stub=` that cannot be parsed or does not exist is an error, also when the functions' own hints make it unneeded.
+- `check_class` also compares public properties after each call (a Python `@property` is the counterpart of a `#[getter]`), and skips a method whose arguments cannot be generated (an `Enum` parameter, say) with a note, where it used to stop with an error.
+- Lists and dicts that hold themselves are compared instead of failing with `RecursionError`.
+- With `strict_types=True`, `bytes` vs `bytearray` and `set` vs `frozenset` count as different, like `list` vs `tuple`.
+- Exception objects returned as values (a validator's list of errors) are compared by class, arguments and attributes; two equal ones used to be reported as different.
+- Complex numpy arrays compare real and imaginary parts separately, as complex numbers already did: `nan+1j` and `nan+2j` no longer match.
+- Finite edge values for `float` (`0.0`, `-1.0`, `1e-308`, ...) stay inside `GenConfig.float_range`, as the `int` ones already did.
+- Invalid settings are rejected up front: negative `rtol`, `atol`, `n` or `max_reported`, `bench_repeat` / `repeat` below 1, and a `GenConfig` with a negative `max_len`, an `edge_prob` outside 0–1 or a range whose low end is above its high end.
 - The example crate ships `rp_example.pyi`.
 
 ## 0.5.5 (bug fix)

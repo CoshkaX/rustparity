@@ -32,6 +32,10 @@ class Tolerance:
     equal_nan: bool = True
     strict_types: bool = False  # list vs tuple, int vs float, dtype must match
 
+    def __post_init__(self) -> None:
+        if not (self.rtol >= 0 and self.atol >= 0):  # also rejects NaN
+            raise ValueError(f"rtol and atol must be >= 0 (got rtol={self.rtol!r}, atol={self.atol!r})")
+
 
 @dataclass(frozen=True)
 class Difference:
@@ -87,6 +91,29 @@ def normalize(x: Any) -> Any:
 
 def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str = "$") -> Difference | None:
     """Return the first Difference, or None if the values match within tolerance."""
+    global _GUARDING
+    try:
+        return _compare(expected, actual, tol, path)
+    except RecursionError:
+        if _GUARDING:
+            raise
+    # A list or dict that holds itself recurses forever. Such results are rare, so containers are
+    # only checked for cycles on this second pass (which still fails on structures that are simply
+    # nested too deeply).
+    with _GUARD_LOCK:
+        _GUARDING += 1
+    try:
+        return _compare(expected, actual, tol, path)
+    finally:
+        with _GUARD_LOCK:
+            _GUARDING -= 1
+
+
+_GUARDING = 0  # > 0 while some thread compares with the container cycle check on
+_GUARD_LOCK = threading.Lock()
+
+
+def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held: bool = False) -> Difference | None:
     e, a = normalize(expected), normalize(actual)
 
     if isinstance(e, Iterated) or isinstance(a, Iterated):
@@ -116,6 +143,17 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
                 return d
         return None
 
+    if _GUARDING and not _held and isinstance(e, (dict, list, tuple)) and isinstance(a, (dict, list, tuple)):
+        pair = (id(e), id(a))
+        active = _ACTIVE_PAIRS.__dict__.setdefault("pairs", set())
+        if pair in active:
+            return None  # a container that holds itself: this pair is already being compared above
+        active.add(pair)
+        try:
+            return _compare(e, a, tol, path, True)
+        finally:
+            active.discard(pair)
+
     if isinstance(e, dict) and isinstance(a, dict):
         if set(e) != set(a):
             if tol.equal_nan:
@@ -124,7 +162,7 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
                     return d
             return Difference(path, "dict keys differ", sorted(map(repr, e)), sorted(map(repr, a)))
         for k in e:
-            d = compare(e[k], a[k], tol, f"{path}[{k!r}]")
+            d = _compare(e[k], a[k], tol, f"{path}[{k!r}]")
             if d:
                 return d
         return None
@@ -135,12 +173,14 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
         if len(e) != len(a):
             return Difference(path, f"length {len(e)} vs {len(a)}", e, a)
         for i, (x, y) in enumerate(zip(e, a)):
-            d = compare(x, y, tol, f"{path}[{i}]")
+            d = _compare(x, y, tol, f"{path}[{i}]")
             if d:
                 return d
         return None
 
     if isinstance(e, (set, frozenset)) and isinstance(a, (set, frozenset)):
+        if tol.strict_types and type(e) is not type(a):
+            return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
         if e == a:
             return None
         if len(e) == len(a):
@@ -157,10 +197,25 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
         if type(e) is not type(a) and (tol.strict_types or e_fields != a_fields):
             return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
         for name in e_fields:  # field by field, so tolerances and NaN rules apply inside
-            d = compare(getattr(e, name), getattr(a, name), tol, f"{path}.{name}")
+            d = _compare(getattr(e, name), getattr(a, name), tol, f"{path}.{name}")
             if d:
                 return d
         return None
+
+    _bytes = (bytes, bytearray, memoryview)
+    if tol.strict_types and isinstance(e, _bytes) and isinstance(a, _bytes) and type(e) is not type(a):
+        return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
+
+    if isinstance(e, BaseException) and isinstance(a, BaseException):
+        # exception objects returned as values (a validator's list of errors) compare by identity;
+        # they agree when they are of the same class with the same arguments
+        if type(e) is not type(a) and (tol.strict_types or type(e).__name__ != type(a).__name__):
+            return Difference(path, f"exception {type(e).__name__} vs {type(a).__name__}", e, a)
+        d = _compare(list(e.args), list(a.args), tol, f"{path}.args")
+        if d is not None:
+            return d
+        d = _compare_ported_object(e, a, tol, path)  # attributes a custom exception class adds
+        return None if d is _NOT_PORTED else d
 
     try:
         equal = bool(e == a)
@@ -236,7 +291,7 @@ def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
                 ev, av = getattr(e, name), getattr(a, name)
             except Exception as exc:  # noqa: BLE001
                 return Difference(f"{path}.{name}", f"cannot read the field ({type(exc).__name__}: {exc})", e, a)
-            d = compare(ev, av, tol, f"{path}.{name}")
+            d = _compare(ev, av, tol, f"{path}.{name}")
             if d:
                 return d
         return None
@@ -341,7 +396,7 @@ def _compare_iterated(e: Any, a: Any, tol: Tolerance, path: str) -> Difference |
     if len(e_items) != len(a_items) or (getattr(e, "truncated", False) != getattr(a, "truncated", False)):
         return Difference(path, f"produced {count(e, e_items)} vs {count(a, a_items)} items", e, a)
     for i, (x, y) in enumerate(zip(e_items, a_items)):
-        d = compare(x, y, tol, f"{path}[{i}]")
+        d = _compare(x, y, tol, f"{path}[{i}]")
         if d:
             return d
     return None
@@ -370,15 +425,15 @@ def _compare_nan_keyed(e: dict, a: dict, tol: Tolerance, path: str) -> Any:
         return _NOT_NAN_KEYS
     for k in e:
         if not _is_nan(k):
-            d = compare(e[k], a[k], tol, f"{path}[{k!r}]")
+            d = _compare(e[k], a[k], tol, f"{path}[{k!r}]")
             if d:
                 return d
     e_vals, a_vals = [e[k] for k in e_nan], [a[k] for k in a_nan]
     if len(e_vals) == 1:
-        return compare(e_vals[0], a_vals[0], tol, f"{path}[nan]")
+        return _compare(e_vals[0], a_vals[0], tol, f"{path}[nan]")
     if len(e_vals) > 300:  # avoid deep recursion; such dicts are unrealistic, so compare in order
         for x, y in zip(e_vals, a_vals):
-            d = compare(x, y, tol, f"{path}[nan]")
+            d = _compare(x, y, tol, f"{path}[nan]")
             if d:
                 return d
         return None
@@ -394,14 +449,14 @@ def _sets_match(xs: list, ys: list, tol: Tolerance) -> bool:
         if len(x_nan) != len(y_nan) or (x_nan and not tol.equal_nan):
             return False
         xs, ys = sorted(v for v in xs if not _is_nan(v)), sorted(v for v in ys if not _is_nan(v))
-        return all(compare(x, y, tol) is None for x, y in zip(xs, ys))
+        return all(_compare(x, y, tol) is None for x, y in zip(xs, ys))
     if len(xs) <= 300:
         return _perfect_matching(xs, ys, tol)
     try:  # large sets: pair the elements in sorted order (exact for numbers)
         xs, ys = sorted(xs), sorted(ys)
     except TypeError:
         return False
-    return all(compare(x, y, tol) is None for x, y in zip(xs, ys))
+    return all(_compare(x, y, tol) is None for x, y in zip(xs, ys))
 
 
 def _plain_real(v: Any) -> bool:
@@ -410,7 +465,7 @@ def _plain_real(v: Any) -> bool:
 
 def _perfect_matching(xs: list, ys: list, tol: Tolerance) -> bool:
     """Can every x be paired with a different y that it compares equal to? (Kuhn's algorithm)"""
-    ok = [[compare(x, y, tol) is None for y in ys] for x in xs]
+    ok = [[_compare(x, y, tol) is None for y in ys] for x in xs]
     owner = [-1] * len(ys)  # owner[j] = index of the x paired with ys[j]
 
     def place(i: int, seen: list) -> bool:
@@ -515,7 +570,13 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
     numeric = e.dtype.kind in "biufc" and a.dtype.kind in "biufc"
     signed_zero = None
     if numeric and (e.dtype.kind in "fc" or a.dtype.kind in "fc"):
-        close = np.isclose(a, e, rtol=tol.rtol, atol=tol.atol, equal_nan=tol.equal_nan)
+        if e.dtype.kind == "c" or a.dtype.kind == "c":
+            # real and imaginary parts separately, as for complex scalars: np.isclose counts any two
+            # complex values with a NaN part as equal, whatever the other part is
+            close = (np.isclose(np.real(a), np.real(e), rtol=tol.rtol, atol=tol.atol, equal_nan=tol.equal_nan)
+                     & np.isclose(np.imag(a), np.imag(e), rtol=tol.rtol, atol=tol.atol, equal_nan=tol.equal_nan))
+        else:
+            close = np.isclose(a, e, rtol=tol.rtol, atol=tol.atol, equal_nan=tol.equal_nan)
         if tol.strict_types:  # np.isclose treats -0.0 and 0.0 as equal; strict mode must not
             signed_zero = np.zeros(e.shape, bool)
             parts = [(np.real(e), np.real(a))]
@@ -548,7 +609,7 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
         # differing elements one by one with the normal rules
         close = close.copy()
         for idx in map(tuple, np.argwhere(~close)):
-            close[idx] = compare(e[idx], a[idx], tol) is None
+            close[idx] = _compare(e[idx], a[idx], tol) is None
     if close.all():
         return None
     bad = np.argwhere(~close)

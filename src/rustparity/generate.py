@@ -75,6 +75,16 @@ class GenConfig:
     max_len: int = 16  # for str / list / set / dict / 1-D arrays
     edge_prob: float = 0.2
 
+    def __post_init__(self) -> None:
+        if self.max_len < 0:
+            raise ValueError(f"max_len must be >= 0 (got {self.max_len!r})")
+        if not 0.0 <= self.edge_prob <= 1.0:
+            raise ValueError(f"edge_prob must be between 0 and 1 (got {self.edge_prob!r})")
+        for name in ("int_range", "float_range"):
+            lo, hi = getattr(self, name)
+            if not lo <= hi:
+                raise ValueError(f"{name} must be (low, high) with low <= high (got {(lo, hi)!r})")
+
 
 _MAX_DATACLASS_DEPTH = 20
 
@@ -114,8 +124,13 @@ class Generator:
             return r.randint(lo, hi)
         if hint is float:
             if self._edge():
+                lo, hi = cfg.float_range
                 pool = _SPECIAL_FLOATS if cfg.special_floats else [0.0, 1.0, -1.0, 1e-308]
-                return r.choice(pool)
+                # finite edge values only inside float_range, like the int edges; inf and nan are
+                # governed by special_floats
+                pool = [v for v in pool if not math.isfinite(v) or lo <= v <= hi]
+                if pool:
+                    return r.choice(pool)
             return r.uniform(*cfg.float_range)
         if hint is str:
             n = 0 if self._edge() else r.randint(0, cfg.max_len)

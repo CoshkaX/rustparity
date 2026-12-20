@@ -211,7 +211,7 @@ print(report)
 
 ## Classes (`#[pyclass]`)
 
-Many ports are classes with state: a parser, a cache, a tokenizer. `check_class` builds one object of each class with the same constructor arguments, calls the same random methods with the same random arguments on both, and compares every result, exception and argument changed in place. After each call it also compares the public attributes the two objects share (instance attributes, `__slots__`, `#[pyo3(get)]` fields). A failing sequence is shrunk to the shortest one that still fails:
+Many ports are classes with state: a parser, a cache, a tokenizer. `check_class` builds one object of each class with the same constructor arguments, calls the same random methods with the same random arguments on both, and compares every result, exception and argument changed in place. After each call it also compares the public attributes the two objects share (instance attributes, `__slots__`, properties, `#[pyo3(get)]` and `#[getter]` fields). A failing sequence is shrunk to the shortest one that still fails:
 
 ```python
 rustparity.check_class(counter_py.Counter, counter_rs.Counter)

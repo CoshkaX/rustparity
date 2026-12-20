@@ -222,6 +222,13 @@ def _parse(path: str, _mtime_ns: int) -> ast.Module:
     return ast.parse(Path(path).read_text(encoding="utf-8"), path)
 
 
+def require_stub(stub: str | Path | None) -> None:
+    """A stub the caller names must exist, even when the functions' own hints make it unneeded,
+    so a mistyped path is not silently ignored."""
+    if stub is not None and not Path(stub).is_file():
+        raise FileNotFoundError(f"no such stub file: {stub}")
+
+
 def stub_params(fn: Callable, stub: str | Path | None = None) -> tuple[Path, list[StubParam]] | None:
     """Parameters of ``fn`` as declared in a stub file, or None when no stub declares it.
 
