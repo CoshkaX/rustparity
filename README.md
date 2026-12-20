@@ -60,9 +60,9 @@ The only runtime dependency is `numpy`.
 | `numpy.ndarray`, numpy scalars | shape, then `isclose` elementwise; reports the first bad index |
 | `torch.Tensor`, JAX arrays, CuPy arrays | converted to numpy (torch/jax/cupy are never imported by rustparity) |
 | `pandas` / `polars` `DataFrame` and `Series` | column names, then column-by-column (the index is not compared) |
-| dataclasses | field by field, with the same tolerance and NaN rules |
+| dataclasses, and objects whose class has no `__eq__` of its own | field by field, with the same tolerance and NaN rules (cycles are compared once) |
 | a port's own class (e.g. a `#[pyclass]`) in place of the reference's `NamedTuple`, dataclass or class of the same name | field by field when `==` says they differ (`#[pyo3(get)]` fields, slots and instance attributes); not with `strict_types=True` |
-| generators and other iterators | consumed into a list (at most `max_items`, default 100,000) inside the call, so an error raised while iterating counts as an error of the call; an iterator and a list with the same items match unless `strict_types=True` |
+| generators and other iterators | a returned iterator is consumed into a list (at most `max_items`, default 100,000) inside the call, so an error raised while iterating counts as an error of the call; an iterator and a list with the same items match unless `strict_types=True`. Iterators nested inside other results are not consumed |
 | `async def` functions, awaitables, async generators | awaited on an event loop in a background thread (works inside pytest-asyncio too); pass `run_async=True` for compiled async functions that need a running loop when called (pyo3-async-runtimes) |
 | exceptions | same class name (`"type"`), both raise (`"any"`), or class + message (`"message"`). A Rust panic counts as an exception named `PanicException` |
 

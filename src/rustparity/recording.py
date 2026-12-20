@@ -42,7 +42,7 @@ class _Recorder:
             raise ValueError("limit must not be negative")
         if not 0.0 <= sample <= 1.0:
             raise ValueError("sample must be between 0 and 1")
-        self.path = Path(path)
+        self.path = Path(path).absolute()  # fixed now: a later os.chdir must not move the recording
         self.function = function
         self.limit, self.sample = limit, sample
         self.rng = random.Random(seed)

@@ -378,3 +378,31 @@ def test_optional_positional_only_parameters_from_strategies():
         return a + b
     with pytest.raises(ValueError, match="comes after"):
         list(cases_from_signature(g, 1, provided={"b": [1]}))
+
+
+def test_cli_class_command(tmp_path, capsys):
+    from rustparity.cli import main
+    src = textwrap.dedent("""
+        class Stack:
+            def __init__(self, limit: int):
+                self.limit = abs(limit) % 4 + 1
+                self.items: list[int] = []
+            def push(self, x: int) -> None:
+                if len(self.items) >= self.limit:
+                    raise OverflowError("full")
+                self.items.append(x)
+            def pop(self) -> int:
+                return self.items.pop()
+    """)
+    (tmp_path / "stack_ref.py").write_text(src)
+    (tmp_path / "stack_impl.py").write_text(src.replace(">= self.limit", "> self.limit"))
+    ref, impl = str(tmp_path / "stack_ref.py") + ":Stack", str(tmp_path / "stack_impl.py") + ":Stack"
+    try:
+        assert main(["class", ref, ref, "-n", "30", "--no-bench"]) == 0
+        assert main(["class", ref, impl, "-n", "60", "--no-bench", "--methods", "push,pop"]) == 1
+        out = capsys.readouterr().out
+        assert "sequences match" in out and "OverflowError" in out
+        assert main(["class", ref, impl, "--methods", "nope"]) == 2
+    finally:
+        sys.modules.pop("stack_ref", None)
+        sys.modules.pop("stack_impl", None)

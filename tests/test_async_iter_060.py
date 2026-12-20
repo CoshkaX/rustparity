@@ -176,3 +176,22 @@ def test_invoker_closes_its_loop():
     assert thread is not None and not thread.is_alive()
     with pytest.raises(ValueError):
         Invoker(max_items=0)
+
+
+def test_calling_rustparity_from_inside_its_own_loop_is_an_error_not_a_pass():
+    from rustparity._errors import UsageError
+
+    async def inner(x):
+        return x
+
+    async def outer(x):
+        assert_same(inner, inner, x)  # runs on the same shared loop as the outer call
+        return x
+
+    with pytest.raises(UsageError, match="own event loop"):
+        assert_same(outer, outer, 1)
+    # check() runs its own loop, so nesting it inside an async function works
+    async def outer_check(x: int) -> int:
+        return check(inner, inner, inputs=[x], bench=False).n_cases
+
+    assert check(outer_check, outer_check, inputs=[1], bench=False).ok

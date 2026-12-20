@@ -14,6 +14,10 @@
 - **Generators and async functions.** Iterator results are consumed into lists (`max_items`) inside the call, so errors raised while iterating count; coroutines, awaitables and async generators are awaited on a background event loop (also inside pytest-asyncio). `run_async=True` calls compiled async functions inside that loop.
 - Constructor hints of a class come from its `__init__` (or `__new__`), also with `from __future__ import annotations`, where they used to come from its attribute annotations.
 - `inputs=` given as a string or path is an error that points to `load_calls`, instead of becoming one case per character.
+- Objects of a class without its own `__eq__` are compared attribute by attribute. Two separately built results of such a class used to be reported as different every time. Objects that refer to themselves or to each other are compared once.
+- `strategies=` can give a value to an optional positional-only parameter, such as `io.BytesIO.read(size=-1, /)`.
+- PyO3 classes without a module name are shown as `Buffer`, not `builtins.Buffer`.
+- Calling `assert_same` from inside an async function that `assert_same` is running raises an error, where it could hang or pass without comparing.
 - The example crate ships `rp_example.pyi`.
 
 ## 0.5.5 (bug fix)

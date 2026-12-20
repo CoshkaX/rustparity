@@ -20,6 +20,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from ._errors import UsageError
+
 DEFAULT_MAX_ITEMS = 100_000
 
 
@@ -75,8 +77,13 @@ class Invoker:
             return self._loop
 
     def _run(self, coro: Any) -> Any:
-        future = asyncio.run_coroutine_threadsafe(coro, self._ensure_loop())
-        return future.result()
+        loop = self._ensure_loop()
+        if threading.current_thread() is self._thread:
+            coro.close()
+            raise UsageError("rustparity was called from inside a function it is running on its own event "
+                               "loop (e.g. assert_same inside an async function under assert_same); waiting "
+                               "for itself would never finish. Use check(), which runs its own loop.")
+        return asyncio.run_coroutine_threadsafe(coro, loop).result()
 
     def close(self) -> None:
         with self._lock:
@@ -113,13 +120,22 @@ class Invoker:
             return self._run(self._acall(fn, args, kwargs))
         value = fn(*args, **kwargs)
         if inspect.isawaitable(value) or isinstance(value, collections.abc.AsyncIterator):
-            return self._run(self._afinish(value))
+            return self._run_value(value)
         return self._finish(value)
+
+    def _run_value(self, value: Any) -> Any:
+        try:
+            return self._run(self._afinish(value))
+        except UsageError:
+            close = getattr(value, "close", None)
+            if inspect.iscoroutine(value) and close is not None:
+                close()
+            raise
 
     def process(self, value: Any) -> Any:
         """Await / consume a value that a function already returned (see the module docstring)."""
         if inspect.isawaitable(value) or isinstance(value, collections.abc.AsyncIterator):
-            return self._run(self._afinish(value))
+            return self._run_value(value)
         return self._finish(value)
 
     async def _acall(self, fn: Callable, args: tuple, kwargs: dict) -> Any:

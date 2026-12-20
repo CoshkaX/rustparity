@@ -194,3 +194,18 @@ def test_cli_replay(tmp_path, capsys):
     finally:
         sys.modules.pop("ref_rec", None)
         sys.modules.pop("impl_rec", None)
+
+
+def test_recording_path_is_fixed_when_decorated(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sub").mkdir()
+
+    @record("calls/x.calls")
+    def f(x):
+        return x
+
+    f(1)
+    monkeypatch.chdir(tmp_path / "sub")  # a later chdir must not split the recording
+    f(2)
+    assert len(load_calls(tmp_path / "calls" / "x.calls")) == 2
+    assert not (tmp_path / "sub" / "calls").exists()
