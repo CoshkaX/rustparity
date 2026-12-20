@@ -338,3 +338,43 @@ def test_results_without_their_own_equality_are_compared_by_attributes():
 
     assert compare(Private(1), Private(1)) is None and compare(Private(1), Private(2)) is not None
     assert compare(object(), object()) is not None  # nothing to compare: still different
+
+
+def test_failures_that_shrink_to_the_same_sequence_are_listed_once():
+    # from testing cramjam.Buffer: several failures with different texts all shrank to one sequence
+    import io
+
+    class ZeroFill(io.BytesIO):
+        def read(self, size=-1, /):
+            out = super().read(size)
+            if not out and size and size > 0 and self.tell() >= len(self.getvalue()):
+                return b"\x00" * size  # reading past the end gives zeros
+            return out
+    ZeroFill.__name__ = "BytesIO"
+
+    r = check_class(io.BytesIO, ZeroFill, init=[()], methods=["write", "read", "seek"], n=200, steps=8,
+                    strategies={"write": {"b": st.binary(max_size=4)}, "read": {"size": st.integers(-1, 6)},
+                                "seek": {"pos": st.integers(0, 12)}}, compare_state=False)
+    assert not r.ok
+    shown = [repr(m.case) for m in r.mismatches]
+    assert len(shown) == len(set(shown))
+
+
+def test_optional_positional_only_parameters_from_strategies():
+    # io.BytesIO.read(size=-1, /): positional-only with a default
+    import io
+    r = check_class(io.BytesIO, io.BytesIO, init=[(b"abcdef",)], methods=["read", "seek"], n=20, steps=5,
+                    strategies={"read": {"size": st.integers(-1, 3)}, "seek": {"pos": st.integers(0, 6)}})
+    assert r.ok
+
+    def f(a: int, b: int = 0, /, c: int = 0) -> int:
+        return a * 100 + b * 10 + c
+
+    from rustparity import cases_from_signature
+    cases = list(cases_from_signature(f, 3, provided={"b": [7], "c": [8]}))
+    assert all(len(c.args) == 2 and c.args[1] == 7 and c.kwargs == {"c": 8} for c in cases)
+
+    def g(a: int = 0, b: int = 0, /) -> int:
+        return a + b
+    with pytest.raises(ValueError, match="comes after"):
+        list(cases_from_signature(g, 1, provided={"b": [1]}))

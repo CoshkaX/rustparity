@@ -350,6 +350,15 @@ def _run_all(runner: _Runner, sequences: list[CallSequence], report: Report, max
             if small is not None and repr(small.case) != repr(m.case):
                 small.original = m.case
                 m = small
+            # different failures often shrink to the same one: list it once
+            small_key = (m.kind, m.group or _without_numbers(m.detail))
+            twin = shown.get(small_key) or next(
+                (x for x in report.mismatches if repr(x.case) == repr(m.case) and x.kind == m.kind), None)
+            if twin is not None:
+                twin.similar += 1
+                shown[key] = twin
+                continue
+            shown[small_key] = m
         shown[key] = m
         report.mismatches.append(m)
     return passing

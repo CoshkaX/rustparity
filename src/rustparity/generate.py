@@ -448,10 +448,14 @@ def _param_plan(fn: Callable, stub: Any = None, provided: Any = ()) -> list[tupl
     if unknown:
         raise ValueError(f"{_fn_name(fn)}: `strategies=` names parameters it does not have: {sorted(unknown)} "
                          f"(its parameters: {[n for n, *_ in params]})")
-    for n, k, _h, req in params:
+    for i, (n, k, _h, req) in enumerate(params):
         if n in provided and not req and k == inspect.Parameter.POSITIONAL_ONLY:
-            raise ValueError(f"{_fn_name(fn)}: cannot pass the optional positional-only parameter {n!r} "
-                             "through `strategies=`")
+            # it can only go by position, so every positional parameter before it needs a value too
+            gaps = [m for m, mk, _mh, mreq in params[:i]
+                    if mk != inspect.Parameter.KEYWORD_ONLY and not mreq and m not in provided]
+            if gaps:
+                raise ValueError(f"{_fn_name(fn)}: the positional-only parameter {n!r} comes after {gaps}, "
+                                 "so give those values through `strategies=` too")
     missing = incomplete(params)
     if missing and resolve_error is not None and annotated:
         raise GenerationError(f"{_fn_name(fn)}: cannot resolve the type hints "
@@ -500,11 +504,12 @@ def _case_from_plan(plan: list[tuple[str, Any, Any, bool]], gen: Generator,
     for name, kind, hint, required in plan:
         value = provided[name][i % len(provided[name])] if hint is _PROVIDED else gen.value(hint)
         # required positional parameters come first, so they can go by position; an optional
-        # one (only present when given through `strategies=`) goes by name
-        if kind == inspect.Parameter.KEYWORD_ONLY or not required:
-            kwargs[name] = value
-        else:
+        # one (only present when given through `strategies=`) goes by name, unless it is
+        # positional-only: then every positional parameter before it is in the plan too
+        if kind == inspect.Parameter.POSITIONAL_ONLY or (required and kind != inspect.Parameter.KEYWORD_ONLY):
             args.append(value)
+        else:
+            kwargs[name] = value
     return Case(tuple(args), kwargs)
 
 

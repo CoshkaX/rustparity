@@ -382,6 +382,10 @@ def _name(fn: Callable) -> str:
     if len(parts) >= 2 and parts[-1] == parts[-2]:  # PyO3 reports e.g. "pkg.pkg"
         parts = parts[:-1]
     mod = ".".join(p for p in parts if p)
+    if mod == "builtins":  # PyO3 classes without a module name claim to be builtins
+        import builtins
+        if getattr(builtins, qual, None) is not fn:
+            mod = ""
     return f"{mod}.{qual}" if mod and not qual.startswith(mod + ".") else qual
 
 
