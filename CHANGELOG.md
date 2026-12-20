@@ -17,6 +17,11 @@
 - Objects of a class without its own `__eq__` are compared attribute by attribute. Two separately built results of such a class used to be reported as different every time. Objects that refer to themselves or to each other are compared once.
 - `strategies=` can give a value to an optional positional-only parameter, such as `io.BytesIO.read(size=-1, /)`.
 - PyO3 classes without a module name are shown as `Buffer`, not `builtins.Buffer`.
+- Objects of two same-named classes with no public data (whenever's Python and Rust `TimeDelta`) are compared by their `repr()`, unless it is the default `<X object at 0x...>`.
+- An iterator result and a numpy array with the same items match (not with `strict_types`).
+- `check_class` compares new objects of the two classes that a method returns (`copy()`) by their shared attributes, also when the port's class has another name.
+- `scan(..., only=[...])` accepts functions whose `__module__` names another module (rapidfuzz's pure-Python functions).
+- Call recordings start with a fixed marker, so a file that is not a recording is rejected before anything is unpickled.
 - Calling `assert_same` from inside an async function that `assert_same` is running raises an error, where it could hang or pass without comparing.
 - The example crate ships `rp_example.pyi`.
 
