@@ -41,6 +41,12 @@ def match_functions(
     wanted = set(only) if only is not None else None
     skip = set(exclude)
     if wanted is not None:
+        # a function named in `only` counts even when it says it was defined elsewhere
+        # (rapidfuzz sets __module__ of its pure-Python functions to the public module)
+        everywhere = _public_functions(ref_mod, defined_here=False)
+        for name in wanted - set(ref_fns):
+            if name in everywhere:
+                ref_fns[name] = everywhere[name]
         unknown = wanted - set(ref_fns)
         if unknown:
             raise ValueError(f"not public functions of {ref_mod.__name__}: {sorted(unknown)}")

@@ -103,3 +103,17 @@ def test_cli_scan(mods, capsys):
     assert d["ok"] is True and d["counts"] == {"pass": 1, "fail": 0, "skipped": 0}
     assert main(["scan", ref, "no_such_module_xyz"]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+def test_only_accepts_functions_whose_module_points_elsewhere():
+    # rapidfuzz's pure-Python functions report the public module as their __module__
+    import types
+    from rustparity import scan
+    ref = types.ModuleType("ref_elsewhere")
+    impl = types.ModuleType("impl_elsewhere")
+    exec("def distance(a: str, b: str) -> int:\n    return abs(len(a) - len(b))\n", ref.__dict__)
+    ref.distance.__module__ = "somewhere.public"
+    impl.distance = ref.distance
+    assert [e.name for e in scan(ref, impl).entries] == []  # not defined here: not picked by default
+    rep = scan(ref, impl, only=["distance"], n=20, bench=False)
+    assert [e.name for e in rep.entries] == ["distance"] and rep.ok
