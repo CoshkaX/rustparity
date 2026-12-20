@@ -237,7 +237,9 @@ def stub_params(fn: Callable, stub: str | Path | None = None) -> tuple[Path, lis
     for path in paths:
         try:
             tree = _parse(str(path), path.stat().st_mtime_ns)
-        except (OSError, SyntaxError, ValueError):
+        except (OSError, SyntaxError, ValueError) as exc:
+            if stub is not None:  # a stub the caller named must be usable; found ones are skipped
+                raise StubError(f"{path}: cannot read the stub ({type(exc).__name__}: {exc})") from None
             continue
         is_class = isinstance(fn, type)
         if is_class:  # a class: its constructor, __init__ or else __new__, without self / cls

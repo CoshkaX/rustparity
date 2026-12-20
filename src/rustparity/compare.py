@@ -7,6 +7,8 @@ importing them) torch / jax tensors, CuPy arrays, and pandas / polars frames and
 from __future__ import annotations
 
 import dataclasses
+import decimal
+import fractions
 import math
 import numbers
 import re
@@ -192,6 +194,10 @@ def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
     if type(e) is type(a):
         if type(e).__eq__ is not object.__eq__:
             return _NOT_PORTED  # the class's own equality already said no
+        if not _is_heap_type(type(e)):
+            # interpreter internals (generators, frames, functions, modules, ...): their attributes
+            # lead into frames and globals, which says nothing about the results
+            return _NOT_PORTED
         e_fields, a_fields = _all_fields(e), _all_fields(a)
     else:
         if tol.strict_types or type(e).__name__ != type(a).__name__:
@@ -249,6 +255,15 @@ def _safe_repr(x: Any) -> str | None:
     except Exception:  # noqa: BLE001
         return None
     return None if _DEFAULT_REPR.match(text) else text
+
+
+_HEAPTYPE = 1 << 9  # Py_TPFLAGS_HEAPTYPE
+
+
+def _is_heap_type(t: type) -> bool:
+    """True for classes made at run time: Python classes and PyO3 / heap C classes, but not the
+    interpreter's static types (generator, frame, function, module, ...)."""
+    return bool(getattr(t, "__flags__", 0) & _HEAPTYPE)
 
 
 def _is_getter(x: Any, name: str) -> bool:
@@ -425,11 +440,40 @@ def _fieldwise_dataclass(x: Any) -> bool:
     return bool(type(x).__dataclass_params__.eq and code is not None and code.co_filename == "<string>")
 
 
+def _is_exact(x: Any) -> bool:
+    return isinstance(x, (decimal.Decimal, fractions.Fraction, numbers.Integral)) and not isinstance(x, bool)
+
+
+def _compare_exact(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
+    """Decimal and Fraction values (possibly against ints) are exact, so they are compared exactly:
+    the rtol / atol tolerances are for floats. Going through float would call 1.00000001 and
+    1.00000002 equal, and every Decimal beyond the float range infinite."""
+    def nan(x: Any) -> bool:
+        return isinstance(x, decimal.Decimal) and x.is_nan()
+
+    if nan(e) or nan(a):
+        if nan(e) and nan(a) and tol.equal_nan:
+            return None
+        return Difference(path, "NaN mismatch", e, a)
+    try:
+        equal = bool(e == a)
+    except (ArithmeticError, TypeError):  # e.g. a signaling comparison in a strict decimal context
+        equal = False
+    if not equal:
+        return Difference(path, "exact number mismatch", e, a)
+    if (tol.strict_types and isinstance(e, decimal.Decimal) and isinstance(a, decimal.Decimal)
+            and e.is_zero() and a.is_zero() and e.is_signed() != a.is_signed()):
+        return Difference(path, "signed zero mismatch", e, a)
+    return None
+
+
 def _compare_numbers(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
     if tol.strict_types and type(e) is not type(a):
         return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
     if isinstance(e, numbers.Integral) and isinstance(a, numbers.Integral):
         return None if e == a else Difference(path, "integer mismatch", e, a)
+    if _is_exact(e) and _is_exact(a):
+        return _compare_exact(e, a, tol, path)
     if isinstance(e, complex) or isinstance(a, complex):
         ce, ca = complex(e), complex(a)
         for part, xe, xa in (("real", ce.real, ca.real), ("imag", ce.imag, ca.imag)):

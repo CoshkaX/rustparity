@@ -582,3 +582,84 @@ def test_ported_objects_with_only_private_state_are_compared_by_repr():
         pass
     Other = type("Opaque", (), {})
     assert compare(Opaque(), Other()) is not None
+
+
+def test_decimal_and_fraction_are_compared_exactly_and_generated():
+    # going through float called 1.00000001 and 1.00000002 equal, and every Decimal beyond the
+    # float range infinite (a rust_decimal port's rounding bug would have passed)
+    from decimal import Decimal as D
+    from fractions import Fraction as F
+    from rustparity import Generator, Tolerance, compare
+
+    assert compare(D("1.00000001"), D("1.00000002")).reason == "exact number mismatch"
+    assert compare(D("1e400"), D("2e400")) is not None
+    assert compare(F(1, 3), F(333333333, 10**9)) is not None
+    assert compare(D("1.0"), D("1.00")) is None and compare(D("0.5"), F(1, 2)) is None
+    assert compare(D(3), 3) is None and compare(F(4, 2), 2) is None
+    assert compare(D("NaN"), D("NaN")) is None
+    assert compare(D("NaN"), D("NaN"), Tolerance(equal_nan=False)) is not None
+    assert compare(D("-0"), D("0")) is None
+    assert compare(D("-0"), D("0"), Tolerance(strict_types=True)).reason == "signed zero mismatch"
+    assert compare(D("0.1"), 0.1) is None  # against a float the tolerance still applies
+
+    g = Generator(1)
+    ds = [g.value(D) for _ in range(300)]
+    fs = [g.value(F) for _ in range(300)]
+    assert all(type(x) is D for x in ds) and len(set(map(str, ds))) > 100 and any(x.is_nan() for x in ds)
+    assert all(type(x) is F for x in fs) and len(set(fs)) > 100
+
+    def round2(x: D) -> D:
+        return x.quantize(D("0.01")) if x.is_finite() and abs(x) < D("1e20") else x
+
+    def round2_float(x: D) -> D:  # a port that goes through float
+        return D(round(float(x), 2)) if x.is_finite() and abs(x) < D("1e20") else x
+
+    assert check(round2, round2, n=200, bench=False).ok
+    assert not check(round2, round2_float, n=200, bench=False).ok
+
+
+def test_similar_counts_keep_going_once_the_list_is_full():
+    def ref(x):
+        if x >= 100:
+            raise ValueError("v")
+        return x
+
+    def impl(x):
+        if x >= 100:
+            raise KeyError("k")  # the same pair of exceptions for every x >= 100
+        raise RuntimeError(f"distinct {x}")  # below 100: a different message every time
+
+    r = check(ref, impl, inputs=[100, 1, 2, 3, 4, 5] + list(range(101, 140)), bench=False, shrink=False)
+    assert r.mismatches[0].kind == "exception" and r.mismatches[0].similar == 39
+
+
+def test_listed_plus_similar_never_exceeds_the_failures():
+    import random as _random
+    rng = _random.Random(3)
+    for trial in range(40):
+        a, b, c = rng.randint(2, 9), rng.randint(2, 9), rng.randint(0, 2)
+
+        def ref(xs: list[int]) -> int:
+            return sum(xs)
+
+        def impl(xs: list[int], a=a, b=b, c=c) -> int:
+            if len(xs) % a == 0 and xs:
+                raise [ValueError, KeyError, ZeroDivisionError][c]("x")
+            return sum(xs) + (len(xs) % b == 1)
+
+        for shrink in (True, False):
+            r = check(ref, impl, n=120, seed=trial, bench=False, shrink=shrink)
+            assert len(r.mismatches) + sum(m.similar for m in r.mismatches) <= r.n_mismatches
+
+
+def test_a_named_stub_that_does_not_parse_is_an_error(tmp_path):
+    from rustparity._stubs import StubError, stub_params
+
+    bad = tmp_path / "bad.pyi"
+    bad.write_text("def broken(:\n")
+
+    def broken(x):
+        return x
+
+    with pytest.raises(StubError, match="cannot read the stub"):
+        stub_params(broken, bad)

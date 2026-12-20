@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterable
 from ._errors import is_result
 from ._hypothesis import draw, is_strategy
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
-from .compare import Difference, Tolerance, _field_names, compare
+from .compare import Difference, Tolerance, _field_names, _short, compare
 from .generate import Case, GenConfig, GenerationError, Generator, _case_from_plan, _param_plan
 from .runner import Mismatch, Report, _copy_inputs, _name, _to_case, _verdict
 from .shrink import shrink_case
@@ -273,6 +273,14 @@ class _Runner:
                 return self._fail(seq, k, "compare_error", f"cannot call .{step.name}: {exc}"), True
             rr = self._call(r_fn, step.case, r_obj)
             ii = self._call(i_fn, step.case, i_obj)
+            r_self, i_self = rr[0] and rr[1] is r_obj, ii[0] and ii[1] is i_obj
+            if rr[0] and ii[0] and r_self != i_self:
+                # one returned its own object, the other a different one (copy() returning self is an
+                # aliasing bug even when the values agree: changing the "copy" changes the original)
+                who, other = ("ref", "impl") if r_self else ("impl", "ref")
+                detail = (f"only {who} returned its own object; {other} returned "
+                          f"{_short(ii[1] if r_self else rr[1])}")
+                return self._fail(seq, k, "value", f"in .{step.name}: {detail}", group="own-object"), True
             pair_diff: list = []
 
             def same(a: Any, b: Any) -> bool:
@@ -290,9 +298,6 @@ class _Runner:
             if m is not None and pair_diff and pair_diff[-1] is not None and m.kind == "value":
                 m.detail = f"the returned {self.ref_cls.__name__} objects differ: {pair_diff[-1]}"
             if m is not None:
-                if (rr[0] and rr[1] is r_obj) != (ii[0] and ii[1] is i_obj) and m.kind == "value":
-                    who = "ref" if rr[1] is r_obj else "impl"
-                    m.detail = f"only {who} returned its own object\n  " + m.detail
                 return self._fail(seq, k, m.kind, f"in .{step.name}: {m.detail}", group=m.group), True
             d = self._state(r_obj, i_obj)
             if d is not None:

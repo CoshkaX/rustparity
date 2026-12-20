@@ -24,6 +24,11 @@
 - Call recordings start with a fixed marker, so a file that is not a recording is rejected before anything is unpickled.
 - Calling `assert_same` from inside an async function that `assert_same` is running raises an error, where it could hang or pass without comparing.
 - No `DeprecationWarning` from numpy < 1.25 when comparing object arrays that hold arrays.
+- `Decimal` and `Fraction` results are compared exactly. They used to go through `float` with the tolerance, so `Decimal("1.00000001")` and `Decimal("1.00000002")` matched; `Decimal` and `Fraction` hints are now generated too.
+- Generators, frames, functions and other interpreter objects inside a result are no longer compared attribute by attribute.
+- The count of similar failures keeps going after `max_reported` failures are listed, and inputs that shrink to a listed failure are counted with it.
+- `check_class` reports a method that returns its own object on one side and another object on the other (`copy()` returning `self`), even when the values agree.
+- A stub passed with `stub=` that cannot be parsed is an error instead of being skipped.
 - The example crate ships `rp_example.pyi`.
 
 ## 0.5.5 (bug fix)

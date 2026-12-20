@@ -421,3 +421,33 @@ def test_methods_returning_new_objects_of_a_renamed_port():
     bad = dict(ns, copy=lambda self: type(self)(self.total + 1))
     r = check_class(Counter, type("RsCounter", (), bad), n=20, steps=4, bench=False)
     assert not r.ok and "returned Counter objects differ" in r.mismatches[0].detail
+
+
+def test_interpreter_internals_are_not_compared_field_by_field():
+    # generators, frames, functions and modules: their attributes lead into frames and globals
+    import sys
+    import types
+    from rustparity import compare
+
+    def g():
+        yield 1
+
+    d = compare([g()], [g()])
+    assert d.path == "$[0]" and d.reason == "generator vs generator not equal"
+    f1, f2 = (lambda: sys._getframe())(), (lambda: sys._getframe())()
+    assert compare(f1, f2).reason == "frame vs frame not equal"
+    assert compare(types.ModuleType("x"), types.ModuleType("x")) is not None
+    assert compare(lambda: 1, lambda: 1) is not None
+
+
+def test_copy_returning_self_is_an_aliasing_bug():
+    class Counter:
+        def __init__(self, start: int):
+            self.total = start
+
+        def copy(self) -> "Counter":
+            return type(self)(self.total)
+
+    ns = {k: v for k, v in vars(Counter).items() if k not in ("__dict__", "__weakref__")}
+    r = check_class(Counter, type("Counter", (), dict(ns, copy=lambda self: self)), n=20, steps=3, bench=False)
+    assert not r.ok and "only impl returned its own object" in r.mismatches[0].detail

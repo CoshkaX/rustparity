@@ -507,19 +507,22 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
                 report.n_both_raised += 1
             continue
         report.n_mismatches += 1
-        if group_mismatches and mismatch.group and mismatch.group in groups:
-            if (repr(case), mismatch.kind) not in seen:  # the same input twice is not "another input"
-                seen.add((repr(case), mismatch.kind))
-                groups[mismatch.group].similar += 1
-            continue
-        if len(report.mismatches) >= max_reported or (repr(case), mismatch.kind) in seen:
-            continue
+        first_time = (repr(case), mismatch.kind) not in seen  # the same input twice is not "another input"
         seen.add((repr(case), mismatch.kind))
-        group_key_before = mismatch.group
-        if mismatch.kind != "value" and (mismatch.kind, mismatch.detail) in shown_details:
-            # e.g. the same "ref raised X, impl raised Y" again: counted under the listed one
-            shown_details[(mismatch.kind, mismatch.detail)].similar += 1
+        # an entry that is already listed covers it: same kind of value difference, or the same
+        # exceptions ("ref raised X, impl raised Y") again. Counted there, even once the list is full.
+        owner = None
+        if group_mismatches and mismatch.group and mismatch.group in groups:
+            owner = groups[mismatch.group]
+        elif mismatch.kind != "value" and (mismatch.kind, mismatch.detail) in shown_details:
+            owner = shown_details[(mismatch.kind, mismatch.detail)]
+        if owner is not None:
+            if first_time:
+                owner.similar += 1
             continue
+        if not first_time or len(report.mismatches) >= max_reported:
+            continue
+        group_key_before = mismatch.group
         if shrink and shrink_budget <= 0 and any(m.kind == mismatch.kind for m in report.mismatches):
             continue  # out of shrink budget: don't add long unshrunk inputs of a kind already shown
         if shrink and shrink_budget > 0:
@@ -535,7 +538,10 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
             small = shrink_case(case, fails_the_same_way)
             if repr(small) != repr(case):
                 key = (repr(small), kind)
-                if key in seen:
+                if key in seen:  # it shrank to an input already met: count it under that entry if listed
+                    twin = next((m for m in report.mismatches if repr(m.case) == key[0] and m.kind == kind), None)
+                    if twin is not None:
+                        twin.similar += 1
                     continue
                 seen.add(key)
                 shrunk = _judge(ref, impl, small, tol, exceptions, check_mutation, invoker)[0]
@@ -580,7 +586,8 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
         settings = {"n": n if generated else None, "seed": seed if generated else None,
                     "inputs_given": inputs is not None and not drawn, "inputs_strategy": drawn, "rtol": rtol, "atol": atol, "equal_nan": equal_nan,
                     "strict_types": strict_types, "exceptions": exceptions, "check_mutation": check_mutation,
-                    "threads": threads, "strategies": sorted(strategies) if strategies else None,
+                    "threads": threads, "run_async": invoker.run_async, "group_mismatches": group_mismatches,
+                    "strategies": sorted(strategies) if strategies else None,
                     "stub": str(stub) if stub is not None else None}
         try:
             report.log_path = str(_write_log(report, Path(log_dir), settings))

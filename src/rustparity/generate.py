@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import collections.abc
 import datetime as dt
+import decimal
+import fractions
 import inspect
 import math
 import random
@@ -123,6 +125,17 @@ class Generator:
             return bytes(r.randrange(256) for _ in range(n))
         if hint is bytearray:
             return bytearray(self.value(bytes))
+        if hint is decimal.Decimal:
+            if self._edge():
+                pool = ["0", "-0", "1", "-1", "0.1", "1E+30", "1E-30", "9999999999999999999999999999"]
+                if cfg.special_floats:
+                    pool += ["NaN", "Infinity", "-Infinity"]
+                return decimal.Decimal(r.choice(pool))
+            return decimal.Decimal(r.randint(-10**12, 10**12)).scaleb(-r.randint(0, 12))
+        if hint is fractions.Fraction:
+            if self._edge():
+                return fractions.Fraction(r.choice([0, 1, -1]))
+            return fractions.Fraction(r.randint(-10**6, 10**6), r.randint(1, 10**6))
         if hint is complex:
             return complex(self.value(float), self.value(float))
         if hint in (dt.datetime, dt.date, dt.time, dt.timedelta):
