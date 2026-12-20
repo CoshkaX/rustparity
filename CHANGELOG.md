@@ -23,6 +23,7 @@
 - `scan(..., only=[...])` accepts functions whose `__module__` names another module (rapidfuzz's pure-Python functions).
 - Call recordings start with a fixed marker, so a file that is not a recording is rejected before anything is unpickled.
 - Calling `assert_same` from inside an async function that `assert_same` is running raises an error, where it could hang or pass without comparing.
+- No `DeprecationWarning` from numpy < 1.25 when comparing object arrays that hold arrays.
 - The example crate ships `rp_example.pyi`.
 
 ## 0.5.5 (bug fix)

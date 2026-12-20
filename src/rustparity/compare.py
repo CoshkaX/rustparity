@@ -11,6 +11,7 @@ import math
 import numbers
 import re
 import threading
+import warnings
 from dataclasses import dataclass
 from typing import Any
 
@@ -482,7 +483,14 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
     else:
         is_object = e.dtype.kind == "O" or a.dtype.kind == "O"
         try:
-            close = np.asarray(e == a)
+            if is_object:
+                # numpy < 1.25 warns (DeprecationWarning) when == fails on object arrays holding
+                # arrays; the failure is handled below, so the warning would only be noise
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", DeprecationWarning)
+                    close = np.asarray(e == a)
+            else:
+                close = np.asarray(e == a)
             if close.shape != e.shape:  # elementwise comparison failed
                 raise ValueError("no elementwise result")
             close = close.astype(bool)
