@@ -195,3 +195,18 @@ def test_calling_rustparity_from_inside_its_own_loop_is_an_error_not_a_pass():
         return check(inner, inner, inputs=[x], bench=False).n_cases
 
     assert check(outer_check, outer_check, inputs=[1], bench=False).ok
+
+
+def test_generator_and_numpy_array_with_the_same_items_match():
+    np = pytest.importorskip("numpy")
+
+    def gen(n: int):
+        yield from (float(i) for i in range(abs(n) % 5))
+
+    def arr(n: int):
+        return np.arange(abs(n) % 5, dtype=float)
+
+    assert check(gen, arr, n=30, bench=False).ok
+    assert not check(gen, arr, n=30, bench=False, strict_types=True).ok
+    wrong = lambda n: np.arange(abs(n) % 5, dtype=float) + (abs(n) % 5 == 3)  # noqa: E731
+    assert not check(gen, wrong, inputs=[3], bench=False).ok

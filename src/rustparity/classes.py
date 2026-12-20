@@ -273,8 +273,22 @@ class _Runner:
                 return self._fail(seq, k, "compare_error", f"cannot call .{step.name}: {exc}"), True
             rr = self._call(r_fn, step.case, r_obj)
             ii = self._call(i_fn, step.case, i_obj)
-            both_self = (lambda a, b: a is r_obj and b is i_obj)
-            m, _ = _verdict(r_fn, step.case, rr, ii, self.tol, self.exceptions, self.mutation, same=both_self)
+            pair_diff: list = []
+
+            def same(a: Any, b: Any) -> bool:
+                if a is r_obj and b is i_obj:
+                    return True  # both returned their own object (chaining)
+                if isinstance(a, self.ref_cls) and isinstance(b, self.impl_cls):
+                    # new objects of the two classes (copy(), alternative constructors): the class
+                    # names may differ, so compare them by their shared attributes
+                    d = self._fields(a, b)
+                    pair_diff.append(d)
+                    return d is None
+                return False
+
+            m, _ = _verdict(r_fn, step.case, rr, ii, self.tol, self.exceptions, self.mutation, same=same)
+            if m is not None and pair_diff and pair_diff[-1] is not None and m.kind == "value":
+                m.detail = f"the returned {self.ref_cls.__name__} objects differ: {pair_diff[-1]}"
             if m is not None:
                 if (rr[0] and rr[1] is r_obj) != (ii[0] and ii[1] is i_obj) and m.kind == "value":
                     who = "ref" if rr[1] is r_obj else "impl"
@@ -288,6 +302,10 @@ class _Runner:
     def _state(self, r_obj: Any, i_obj: Any) -> Difference | str | None:
         if not self.compare_state:
             return None
+        return self._fields(r_obj, i_obj)
+
+    def _fields(self, r_obj: Any, i_obj: Any) -> Difference | str | None:
+        """The first difference in the public attributes the two objects share, or None."""
         i_names = set(_field_names(i_obj))
         for name in [x for x in _field_names(r_obj) if x in i_names]:
             got = []

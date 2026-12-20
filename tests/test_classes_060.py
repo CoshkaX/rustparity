@@ -406,3 +406,18 @@ def test_cli_class_command(tmp_path, capsys):
     finally:
         sys.modules.pop("stack_ref", None)
         sys.modules.pop("stack_impl", None)
+
+
+def test_methods_returning_new_objects_of_a_renamed_port():
+    class Counter:
+        def __init__(self, start: int):
+            self.total = start
+
+        def copy(self) -> "Counter":
+            return type(self)(self.total)
+
+    ns = {k: v for k, v in vars(Counter).items() if k not in ("__dict__", "__weakref__")}
+    assert check_class(Counter, type("RsCounter", (), ns), n=20, steps=4, bench=False).ok
+    bad = dict(ns, copy=lambda self: type(self)(self.total + 1))
+    r = check_class(Counter, type("RsCounter", (), bad), n=20, steps=4, bench=False)
+    assert not r.ok and "returned Counter objects differ" in r.mismatches[0].detail

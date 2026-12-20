@@ -284,6 +284,8 @@ def _compare_iterated(e: Any, a: Any, tol: Tolerance, path: str) -> Difference |
             return x.items
         if isinstance(x, (list, tuple)):
             return list(x)
+        if np is not None and isinstance(x, np.ndarray) and x.ndim >= 1:
+            return list(x)  # a port often returns an array where Python yields numbers
         return None
 
     def kind(x: Any) -> str:
