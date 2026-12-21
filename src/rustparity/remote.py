@@ -349,19 +349,29 @@ class RemoteModule(types.ModuleType):
                 key, member_desc = worker.load(f"{spec}:{name}")
                 setattr(self, name, RemoteFunction(worker, f"{spec}:{name}", key, member_desc))
             elif member["kind"] == "class":
-                setattr(self, name, _RemoteClassInfo(member))
+                setattr(self, name, RemoteClass(member, worker.python))
 
 
-class _RemoteClassInfo:
-    """What the other process says about a class (for api_diff); it can't be called from here."""
+class RemoteClass:
+    """A class of another Python process, as that process describes it: for api_diff. Its objects
+    can't be driven from here, so check_class does not take it."""
 
     _rustparity_remote = True
 
-    def __init__(self, desc: dict):
+    def __init__(self, desc: dict, python: str = ""):
         self._desc = desc
+        self.python = python
         self.__name__ = desc["name"]
         self.__qualname__ = desc.get("qualname") or desc["name"]
         self.__module__ = desc.get("module") or ""
+
+    def __repr__(self) -> str:
+        return f"<class {self.__module__}.{self.__qualname__} in {self.python}>"
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        raise UsageError(f"{self.__qualname__} lives in another Python process ({self.python}); its "
+                         f"objects can't be used here. Compare its methods with "
+                         f"in_python(python, 'module:{self.__qualname__}.method'), or its API with api_diff.")
 
 
 def in_python(python: str | os.PathLike, target: str, *, cwd: str | os.PathLike | None = None,
@@ -370,8 +380,8 @@ def in_python(python: str | os.PathLike, target: str, *, cwd: str | os.PathLike 
 
     python: the interpreter, e.g. ``venv-old/bin/python`` (``venv-old\\Scripts\\python.exe`` on
         Windows) or plain ``python3.11``.
-    target: ``module:function``, ``module:Class.method``, ``file.py:function``, or a module name
-        (or ``file.py``) for :func:`scan`.
+    target: ``module:function``, ``module:Class.method``, ``file.py:function``, a module name
+        (or ``file.py``) for :func:`scan`, or ``module:Class`` for :func:`api_diff`.
     cwd: the working folder of the other process (default: this one's), where it finds files
         and local modules.
 
@@ -382,9 +392,7 @@ def in_python(python: str | os.PathLike, target: str, *, cwd: str | os.PathLike 
     if desc["kind"] == "module":
         return RemoteModule(worker, target, desc)
     if desc["kind"] == "class":
-        raise UsageError(f"{target} is a class: classes can't be driven in another process yet; "
-                         f"compare its methods with in_python(python, '{target}.method'), or its API "
-                         f"with api_diff")
+        return RemoteClass(desc, worker.python)
     return RemoteFunction(worker, target, key, desc, max_items)
 
 

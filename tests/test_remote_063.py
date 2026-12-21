@@ -154,3 +154,21 @@ def test_edge_cases(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):  # stops the caller, as it would here
         in_python(sys.executable, "edgelib:interrupt")(1)
     assert in_python(sys.executable, "edgelib:echo")(5) == 5
+
+
+def test_a_class_of_another_process_is_for_api_diff_only(tmp_path, monkeypatch):
+    from rustparity import api_diff, check_class
+    from rustparity._errors import UsageError
+
+    (tmp_path / "clslib.py").write_text("class Box:\n    def get(self, default=None): ...\n")
+    monkeypatch.chdir(tmp_path)
+    remote_box = in_python(sys.executable, "clslib:Box")
+
+    class Box:
+        def get(self, default=None): ...
+
+    assert api_diff(remote_box, Box).ok
+    with pytest.raises(UsageError, match="another Python process"):
+        remote_box()
+    with pytest.raises(TypeError, match="can't drive a class of another Python process"):
+        check_class(remote_box, Box)

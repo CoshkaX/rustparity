@@ -141,6 +141,10 @@ def check_class(
         share (instance attributes, ``__slots__``, ``#[pyo3(get)]`` fields).
     Other options work as in :func:`rustparity.check`.
     """
+    from .remote import is_remote
+    if is_remote(ref_cls) or is_remote(impl_cls):
+        raise TypeError("check_class can't drive a class of another Python process (in_python); compare "
+                        "its methods with in_python(python, 'module:Class.method') or its API with api_diff")
     for label, cls in (("ref_cls", ref_cls), ("impl_cls", impl_cls)):
         if not isinstance(cls, type):
             raise TypeError(f"check_class compares classes, but {label} is {cls!r}; use check() for functions")
