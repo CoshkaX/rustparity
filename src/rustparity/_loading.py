@@ -36,7 +36,33 @@ def load_module(target: str | types.ModuleType) -> types.ModuleType:
         _LOADED_FROM_FILES.add(path.stem)
         spec.loader.exec_module(module)
         return module
-    return importlib.import_module(target)
+    return _import(target)
+
+
+def _import(target: str) -> types.ModuleType:
+    """importlib.import_module, also for submodules that are only attributes of their package,
+    as PyO3 extensions make them (``cramjam.snappy``)."""
+    try:
+        return importlib.import_module(target)
+    except ModuleNotFoundError as exc:
+        if exc.name is None or not target.startswith(exc.name) or "." not in target:
+            raise  # a module the target itself imports is missing: that is the error to show
+        error = exc
+    parts = target.split(".")
+    for cut in range(len(parts) - 1, 0, -1):
+        try:
+            obj: object = importlib.import_module(".".join(parts[:cut]))
+        except ModuleNotFoundError:
+            continue
+        try:
+            for part in parts[cut:]:
+                obj = getattr(obj, part)
+        except AttributeError:
+            break
+        if isinstance(obj, types.ModuleType):
+            return obj
+        break
+    raise error
 
 
 def load_callable(spec: str) -> Callable:

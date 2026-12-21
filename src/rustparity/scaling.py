@@ -269,7 +269,12 @@ def scale(
     timing loops, so a size where either function changes its input in place is
     reported as an error and not timed.
     """
+    from .remote import is_remote
     from .runner import _name  # local import avoids a cycle
+
+    if is_remote(ref) or is_remote(impl):
+        raise TypeError("scale can't time a function that runs in another Python process (in_python): "
+                        "its time would include sending the data there. Run scale in each environment instead.")
 
     given = list(sizes)
     try:

@@ -3,6 +3,8 @@
     rustparity [check] REF IMPL [options]        compare two functions
     rustparity scan REF_MODULE IMPL_MODULE [...] compare every function the modules share
     rustparity scale REF IMPL [--sizes ...]      find the input size where IMPL starts to win
+    rustparity class REF IMPL [...]              compare a class and its port through method calls
+    rustparity api REF IMPL [...]                compare the signatures of two modules, classes or functions
 
 REF / IMPL are ``module:function`` or ``path/to/file.py:function``; modules are
 ``module`` or ``path/to/file.py``. ``check`` is the default, so the 0.x form
@@ -19,10 +21,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ._loading import load_callable
+from .remote import RemoteError
 from . import __version__
 from .generate import GenConfig
 
-COMMANDS = ("check", "scan", "scale", "class")
+COMMANDS = ("check", "scan", "scale", "class", "api")
 
 
 def load(spec: str) -> Callable:  # kept for backwards compatibility
@@ -57,6 +60,14 @@ def _check_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument("--stub", metavar="FILE.pyi", help="read type hints from this stub file")
     p.add_argument("--no-group", action="store_true",
                    help="list every failing input instead of grouping ones that differ the same way")
+    _python_opts(p)
+
+
+def _python_opts(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--ref-python", metavar="PYTHON",
+                   help="load REF in this Python interpreter, e.g. the python of a virtual environment "
+                        "with another version of the package")
+    p.add_argument("--impl-python", metavar="PYTHON", help="load IMPL in this Python interpreter")
 
 
 def _parser(command: str) -> argparse.ArgumentParser:
@@ -64,7 +75,8 @@ def _parser(command: str) -> argparse.ArgumentParser:
         p = argparse.ArgumentParser(
             prog="rustparity [check]",
             description="Check a Rust (PyO3) port against its Python reference. "
-                        "Other commands: 'rustparity scan -h', 'rustparity scale -h', 'rustparity class -h'.")
+                        "Other commands: 'rustparity scan -h', 'rustparity scale -h', 'rustparity class -h', "
+                        "'rustparity api -h'.")
         p.add_argument("ref", help="reference implementation, module:function or file.py:function")
         p.add_argument("impl", help="candidate implementation, same format")
         p.add_argument("--replay", metavar="FILE",
@@ -101,6 +113,18 @@ def _parser(command: str) -> argparse.ArgumentParser:
                        help="ignore arguments changed in place by the methods")
         p.add_argument("--stub", metavar="FILE.pyi", help="read type hints from this stub file")
         _common(p)
+    elif command == "api":
+        p = argparse.ArgumentParser(prog="rustparity api",
+                                    description="Compare the public API (names and signatures) of REF and IMPL "
+                                                "without running anything. Exit code 1 when IMPL lacks something "
+                                                "or a signature differs.")
+        p.add_argument("ref", help="reference module, module:Class or module:function")
+        p.add_argument("impl", help="implementation, same format")
+        p.add_argument("--stub", metavar="FILE.pyi", help="read signatures that inspect can't from this stub")
+        p.add_argument("--format", choices=["text", "markdown", "json"], default="text", help="output format")
+        p.add_argument("-o", "--output", help="also write the report to this file (in --format)")
+        p.add_argument("--version", action="version", version=f"rustparity {__version__}")
+        _python_opts(p)
     else:
         p = argparse.ArgumentParser(prog="rustparity scale",
                                     description="Time both implementations across input sizes and find the "
@@ -130,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         report, ok = _run(command, args)
-    except (ImportError, FileNotFoundError, AttributeError, ValueError, TypeError) as exc:
+    except (ImportError, FileNotFoundError, AttributeError, ValueError, TypeError, RemoteError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # noqa: BLE001 - e.g. a SyntaxError in a reference file: exit 2, not 1
@@ -151,6 +175,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
+    if command == "api":
+        from .api import api_diff
+        ref = _other(args.ref_python, args.ref) if args.ref_python else args.ref
+        impl = _other(args.impl_python, args.impl) if args.impl_python else args.impl
+        report = api_diff(ref, impl, stub=args.stub)
+        return report, report.ok
+
     tol = dict(rtol=args.rtol, atol=args.atol, strict_types=args.strict_types)
     if command == "scale":
         from .scaling import scale
@@ -181,7 +212,9 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
                 stub=args.stub, group_mismatches=not args.no_group, **tol)
     if command == "scan":
         from .scan import scan
-        report = scan(args.ref, args.impl, only=_names(args.only), exclude=_names(args.exclude) or (), **opts)
+        ref_mod = _other(args.ref_python, args.ref) if args.ref_python else args.ref
+        impl_mod = _other(args.impl_python, args.impl) if args.impl_python else args.impl
+        report = scan(ref_mod, impl_mod, only=_names(args.only), exclude=_names(args.exclude) or (), **opts)
         return report, (report.strict_ok if args.strict else report.ok)
 
     from .runner import check
@@ -191,5 +224,12 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
     if args.replay:
         from .recording import load_calls
         inputs = load_calls(args.replay, unique=args.unique)
-    report = check(load_callable(args.ref), load_callable(args.impl), inputs, **opts)
+    ref = _other(args.ref_python, args.ref) if args.ref_python else load_callable(args.ref)
+    impl = _other(args.impl_python, args.impl) if args.impl_python else load_callable(args.impl)
+    report = check(ref, impl, inputs, **opts)
     return report, report.ok
+
+
+def _other(python: str, spec: str) -> Any:
+    from .remote import in_python
+    return in_python(python, spec)

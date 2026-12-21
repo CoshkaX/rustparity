@@ -207,5 +207,6 @@ def scan(
 
 def _mod_name(m: str | types.ModuleType) -> str:
     if isinstance(m, types.ModuleType):
-        return m.__name__
+        python = getattr(m, "_rp_python", None)  # a module of another Python process (in_python)
+        return f"{m.__name__} (in {python})" if python else m.__name__
     return m[:-3].replace("\\", "/").rsplit("/", 1)[-1] if m.endswith(".py") else m

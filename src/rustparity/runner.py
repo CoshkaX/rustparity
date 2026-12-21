@@ -21,6 +21,7 @@ from .compare import Difference, Tolerance, compare
 from ._hypothesis import draw, is_strategy
 from ._stubs import require_stub
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
+from .remote import is_remote
 from .generate import Case, GenConfig, GenerationError, cases_from_signature
 from .shrink import shrink_case
 
@@ -334,6 +335,15 @@ def _verdict(ref: Callable, case: Case, r_res: tuple[bool, Any, tuple, dict], i_
 _DEFAULT_INVOKER = Invoker()
 
 
+def _with_max_items(fn: Callable, max_items: int) -> Callable:
+    """A function of another process that stops iterators where this run does."""
+    if not is_remote(fn) or getattr(fn, "max_items", max_items) == max_items:
+        return fn
+    fn = copy.copy(fn)
+    fn.max_items = max_items  # type: ignore[attr-defined]
+    return fn
+
+
 def _check_counts(**counts: int) -> None:
     """Reject negative counts (and a bench_repeat / repeat below 1) up front."""
     for name, value in counts.items():
@@ -433,7 +443,10 @@ def _name(fn: Callable) -> str:
         import builtins
         if getattr(builtins, qual, None) is not fn:
             mod = ""
-    return f"{mod}.{qual}" if mod and not qual.startswith(mod + ".") else qual
+    name = f"{mod}.{qual}" if mod and not qual.startswith(mod + ".") else qual
+    if is_remote(fn) and getattr(fn, "python", None):
+        name += f" (in {fn.python})"  # comparing two versions: say which one this is
+    return name
 
 
 def check(
@@ -501,6 +514,7 @@ def check(
     _check_counts(n=n, max_reported=max_reported, bench_repeat=bench_repeat)
     require_stub(stub)
     tol = Tolerance(rtol, atol, equal_nan, strict_types)
+    ref, impl = (_with_max_items(fn, max_items) for fn in (ref, impl))
     if run_async is None:
         run_async = wants_async(ref, impl)
     with Invoker(run_async, max_items) as invoker:
@@ -616,7 +630,11 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
         shown_details[(mismatch.kind, mismatch.detail)] = mismatch
         report.mismatches.append(mismatch)
 
-    if bench and ok_cases:
+    remote = [fn.__qualname__ for fn in (ref, impl) if is_remote(fn)]
+    if bench and ok_cases and remote:
+        report.notes.append(f"timing skipped: {remote[0]} runs in another Python process, so its time would "
+                            f"include sending the data there")
+    elif bench and ok_cases:
         try:
             ref_s = _time(ref, ok_cases, bench_repeat, invoker)
             impl_s = _time(impl, ok_cases, bench_repeat, invoker)
@@ -630,6 +648,9 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
 
     if threads and invoker.run_async:
         report.notes.append("thread check skipped: async functions run on one event loop, not from several threads")
+    elif threads and is_remote(impl):
+        report.notes.append("thread check skipped: the implementation runs in another Python process, "
+                            "which takes one call at a time")
     elif threads:
         if ok_cases:
             _thread_check(impl, ok_cases, threads, tol, thread_timeout, max_reported, report, invoker)

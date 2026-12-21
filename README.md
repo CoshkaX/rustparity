@@ -246,6 +246,48 @@ rustparity reference.py:parse my_ext:parse --replay calls/parse.calls --unique
 
 Arguments are saved before each call, so calls that raise are kept too. Recording never breaks the program: arguments that can't be pickled are skipped with one warning. Use `limit=` (default 10,000 per process) and `sample=0.1` to keep the file small, and set `RUSTPARITY_RECORD=0` to turn recording off without changing the code. Several threads and processes can record to the same file. The file holds pickles, so only load recordings you made yourself.
 
+## Compare two versions of a package
+
+A new release of a Rust extension should behave like the last one, unless the change was meant. Two versions can't be imported in one process, so rustparity runs the old one in the Python of another environment and compares it with the one installed here:
+
+```bash
+python -m venv old && old/bin/pip install my_ext==1.4.0      # the release to compare against
+```
+
+```python
+import my_ext, rustparity
+
+old_parse = rustparity.in_python("old/bin/python", "my_ext:parse")   # old\Scripts\python.exe on Windows
+rustparity.check(old_parse, my_ext.parse)
+rustparity.scan(rustparity.in_python("old/bin/python", "my_ext"), my_ext)   # every function
+```
+
+```bash
+rustparity scan my_ext my_ext --ref-python old/bin/python
+```
+
+The other environment needs only the package, not rustparity. Results that can't be pickled (most `#[pyclass]` objects) come back as objects with the same class name and public data, and are compared field by field; exceptions keep their class name. Arguments changed in place there are changed here too, so the in-place check works. If the old version crashes the process (a segfault or a Rust abort), the call is reported as `ProcessCrashed` and a new process takes over. Timing is skipped, since it would include sending the data between the processes. The two sides can also be different Python versions.
+
+## Compare APIs
+
+Before any input is generated, check that the port has the same functions, methods and parameters:
+
+```python
+print(rustparity.api_diff("reference", "my_ext"))   # modules, "pkg:Class" or functions
+```
+
+```text
+[FAIL] API of my_ext vs reference: 18 same, 2 different, 1 missing, 3 extra
+  - Buffer.read (method): differs
+      parameter 1: ref names it `size`, impl `n_bytes`
+      `size`/`n_bytes`: positional-only in ref, positional or keyword in impl
+  - parse (function): differs
+      `encoding`: default 'utf-8' in ref, 'latin-1' in impl
+  - getvalue (method): missing in impl
+```
+
+It reports names missing from the port, names only the port has, and for the rest: renamed, missing or extra parameters, positional-only or keyword-only parameters on one side only, required ones the other side makes optional, and different defaults. Nothing is called. Signatures come from `inspect.signature`, which PyO3 functions support, or from a `.pyi` stub (`stub=`). With `in_python` it compares the APIs of two releases. CLI: `rustparity api reference.py my_ext`, exit code `1` when something is missing or differs.
+
 ## Where does Rust start to win? (scaling)
 
 Every PyO3 call has a fixed cost for crossing the boundary and converting arguments. For small inputs that cost can make the port **slower** than Python. `scale` times both versions across input sizes, checks the results still match at every size, and estimates the crossover:
@@ -314,9 +356,11 @@ rustparity scale reference.py:parse my_ext:parse --svg chart.svg   # timing acro
 rustparity scan reference.py my_ext --threads 8 --log-dir logs      # also from 8 threads; log failures
 rustparity class reference.py:Counter my_ext:Counter --steps 30     # a class and its #[pyclass] port
 rustparity reference.py:parse my_ext:parse --replay calls/parse.calls  # replay recorded real calls
+rustparity scan my_ext my_ext --ref-python old/bin/python          # this version against an older one
+rustparity api reference.py my_ext                                 # names and signatures only
 ```
 
-Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h`, `rustparity scale -h` or `rustparity class -h` to see all options. Common ones are `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--no-mutation-check`, `--format {text,markdown,json}` and `-o FILE`.
+Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h`, `rustparity scale -h`, `rustparity class -h` or `rustparity api -h` to see all options. Common ones are `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--no-mutation-check`, `--ref-python PYTHON`, `--format {text,markdown,json}` and `-o FILE`.
 
 ## In CI: reports for pull requests
 

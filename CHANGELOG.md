@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3
+- **Compare two versions of a package.** `in_python(python, "pkg:function")` loads a function, or a whole module for `scan`, in another Python interpreter, such as the `python` of a virtual environment that has the previous release installed, and `check` and `scan` compare it with the installed one (CLI: `--ref-python` / `--impl-python`). The other environment needs only the package. Results that can't be pickled are compared by class name and public data, exceptions keep their class name, arguments changed in place there are changed here too, and a crash of the other process is reported as `ProcessCrashed` without stopping the run. Timing is skipped for such functions.
+- **Compare APIs.** `api_diff(ref, impl)` (CLI: `rustparity api`) compares the public names and signatures of two modules, classes or functions without calling anything: missing and extra functions, methods and attributes; renamed, missing or extra parameters; positional-only or keyword-only on one side only; required on one side only; different defaults. Signatures come from `inspect.signature` or a `.pyi` stub, and either side may be in another Python (`in_python`).
+- Modules that are only attributes of their package, as PyO3 makes submodules (`cramjam.snappy`), can be named everywhere a module is expected (`rustparity scan cramjam.snappy ...`); they failed with `ModuleNotFoundError`.
+
 ## 0.6.2
 - Failing inputs of functions that return text are shrunk again. Since 0.6.0 shrinking had to keep the text that differs, which changes with every shorter input, so such inputs were barely shrunk (`'hello world! this is long'` instead of `'!'`). Shrinking now keeps the text change as far as it can and then only its shape (text inserted, removed or replaced, at the end or not), so a missing final newline still never shrinks into another kind of difference.
 - The same text change after different words is grouped once: the words just before the change are left out of the grouping. Testing markdown-it-pyrs, a newline added at the end of a code block was listed once per word in the block; the report went from 12 entries to 7.
