@@ -119,6 +119,10 @@ class Report:
     log_path: str | None = None
     unit: str = "cases"  # what n_cases counts ("sequences" for check_class)
 
+    def __bool__(self) -> bool:
+        """True when everything matched, so `assert report` and `if not report:` work."""
+        return self.ok
+
     @property
     def ok(self) -> bool:
         return self.n_mismatches == 0 and self.thread_failures == 0

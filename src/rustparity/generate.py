@@ -492,7 +492,18 @@ def _param_plan(fn: Callable, stub: Any = None, provided: Any = ()) -> list[tupl
         hint = ("Annotate them, add a .pyi stub, or pass `inputs=` / `strategies=`." if not source
                 else "Add annotations to the stub or pass `inputs=` / `strategies=`.")
         raise GenerationError(f"{_fn_name(fn)}: parameters without type hints{source}: {missing}. {hint}")
-    return [(n, k, _PROVIDED if n in provided else h, req) for n, k, h, req in params if req or n in provided]
+    plan, gap = [], False
+    for n, k, h, req in params:
+        if not (req or n in provided):
+            gap = gap or k != inspect.Parameter.KEYWORD_ONLY
+            continue
+        if not req and k == inspect.Parameter.POSITIONAL_OR_KEYWORD and not gap:
+            # an optional parameter given through `strategies=` goes by position when every
+            # positional parameter before it has a value: the other function may name it
+            # differently (BytesIO.read(size) vs Buffer.read(n_bytes)) or take it only by position
+            k = inspect.Parameter.POSITIONAL_ONLY
+        plan.append((n, k, _PROVIDED if n in provided else h, req))
+    return plan
 
 
 def _required_param_hints(fn: Callable, stub: Any = None) -> tuple[list[Any], dict[str, Any]]:
@@ -531,9 +542,9 @@ def _case_from_plan(plan: list[tuple[str, Any, Any, bool]], gen: Generator,
     args, kwargs = [], {}
     for name, kind, hint, required in plan:
         value = provided[name][i % len(provided[name])] if hint is _PROVIDED else gen.value(hint)
-        # required positional parameters come first, so they can go by position; an optional
-        # one (only present when given through `strategies=`) goes by name, unless it is
-        # positional-only: then every positional parameter before it is in the plan too
+        # required positional parameters come first, so they go by position; an optional one
+        # (only present when given through `strategies=`) goes by position too when nothing
+        # before it was skipped (see _param_plan), and by name otherwise
         if kind == inspect.Parameter.POSITIONAL_ONLY or (required and kind != inspect.Parameter.KEYWORD_ONLY):
             args.append(value)
         else:

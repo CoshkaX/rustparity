@@ -50,6 +50,10 @@ class ScalingReport:
     noise: float = 0.05  # speedups within [1/(1+noise), 1+noise] count as "about the same"
 
     # ---- verdict -------------------------------------------------------------
+    def __bool__(self) -> bool:
+        """True when everything matched, so `assert report` and `if not report:` work."""
+        return self.ok
+
     @property
     def ok(self) -> bool:
         """True when the results matched (and nothing raised) at every size."""

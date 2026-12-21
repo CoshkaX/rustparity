@@ -372,7 +372,8 @@ def test_optional_positional_only_parameters_from_strategies():
 
     from rustparity import cases_from_signature
     cases = list(cases_from_signature(f, 3, provided={"b": [7], "c": [8]}))
-    assert all(len(c.args) == 2 and c.args[1] == 7 and c.kwargs == {"c": 8} for c in cases)
+    # nothing before `c` is skipped, so it goes by position too (0.6.1)
+    assert all(c.args[1:] == (7, 8) and c.kwargs == {} for c in cases)
 
     def g(a: int = 0, b: int = 0, /) -> int:
         return a + b

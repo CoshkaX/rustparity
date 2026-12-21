@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1
+- An optional parameter given through `strategies=` is passed by position when every positional parameter before it has a value, instead of by name. Passing it by name failed when the other function named it differently or took it only by position: comparing `io.BytesIO` with cramjam's `Buffer` (`read(size, /)` vs `read(n_bytes)`) needed a wrapper class.
+- `Report`, `ScanReport` and `ScalingReport` are false when something failed, so `assert check(ref, impl)` and `if not report:` work. They used to be always true, so such an assert passed whatever the result.
+
 ## 0.6.0
 - **Type hints from `.pyi` stubs.** Compiled functions have no annotations, so rustparity now reads the stub file that most PyO3 packages ship (`_core.pyi` next to the extension, the package's `__init__.pyi`, or a `<package>-stubs` folder). A Rust function can be checked against an untyped Python reference without writing a typed wrapper. Use `stub=` (CLI: `--stub`) to point to another file. A stub whose required parameters don't match the function is reported instead of used. Only the imports that the needed annotations use are run.
 - When the reference has no usable type hints, `check` and `scale` use the implementation's.

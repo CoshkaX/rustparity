@@ -78,6 +78,10 @@ class ScanReport:
     missing_in_impl: list[str] = field(default_factory=list)
     extra_in_impl: list[str] = field(default_factory=list)
 
+    def __bool__(self) -> bool:
+        """True when everything matched, so `assert report` and `if not report:` work."""
+        return self.ok
+
     @property
     def ok(self) -> bool:
         """No checked function has a mismatch. Skipped and missing functions don't count as failures."""
