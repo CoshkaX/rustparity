@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.6.3
+## 0.6.3 B
+A "B" release is a big update within the same series: new features, no breaking changes. The package version on PyPI is 0.6.3.
+
 - **Compare two versions of a package.** `in_python(python, "pkg:function")` loads a function, or a whole module for `scan`, in another Python interpreter, such as the `python` of a virtual environment that has the previous release installed, and `check` and `scan` compare it with the installed one (CLI: `--ref-python` / `--impl-python`). The other environment needs only the package. Results that can't be pickled are compared by class name and public data, exceptions keep their class name, arguments changed in place there are changed here too, and a crash of the other process is reported as `ProcessCrashed` without stopping the run. Timing is skipped for such functions.
 - **Compare APIs.** `api_diff(ref, impl)` (CLI: `rustparity api`) compares the public names and signatures of two modules, classes or functions without calling anything: missing and extra functions, methods and attributes; renamed, missing or extra parameters; positional-only or keyword-only on one side only; required on one side only; different defaults. Signatures come from `inspect.signature` or a `.pyi` stub, and either side may be in another Python (`in_python`). A module's `__all__`, when it has one, says what its API is.
 - `io.BytesIO` and `io.StringIO` results are compared by their contents and position. Since 0.6.0 they were compared by their public fields, of which they have only `closed`, so two streams with different contents matched.
