@@ -126,3 +126,31 @@ def test_command_line(versions, capsys):
     assert "(in " in capsys.readouterr().out
     assert main(["scan", path, "verlib", "--only", "sort_in_place", "-n", "20",
                  "--ref-python", sys.executable]) == 0
+
+
+EDGE = '''
+def cyclic(x: int):
+    a = [x]
+    a.append(a)
+    return a
+
+def echo(x):
+    return x
+
+def interrupt(x: int):
+    raise KeyboardInterrupt
+'''
+
+
+def test_edge_cases(tmp_path, monkeypatch):
+    from rustparity._errors import UsageError
+
+    (tmp_path / "edgelib.py").write_text(EDGE)
+    monkeypatch.chdir(tmp_path)  # the other process looks for modules in this folder
+    cyclic = in_python(sys.executable, "edgelib:cyclic")(3)
+    assert cyclic[0] == 3 and cyclic[1] is cyclic  # rebuilt without endless recursion
+    with pytest.raises(UsageError, match="picklable"):
+        in_python(sys.executable, "edgelib:echo")(lambda: 1)
+    with pytest.raises(KeyboardInterrupt):  # stops the caller, as it would here
+        in_python(sys.executable, "edgelib:interrupt")(1)
+    assert in_python(sys.executable, "edgelib:echo")(5) == 5

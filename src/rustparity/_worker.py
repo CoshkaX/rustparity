@@ -147,9 +147,15 @@ def _describe(obj, name):
         info["members"] = members
     else:
         info["file"] = getattr(obj, "__file__", None)
+        exported = getattr(obj, "__all__", None)
+        info["exports"] = isinstance(exported, (list, tuple)) and all(isinstance(n, str) for n in exported)
+        if info["exports"]:  # the module says what its API is
+            names = [(n, getattr(obj, n, None)) for n in exported]
+        else:
+            names = [(n, v) for n, v in vars(obj).items() if not n.startswith("_")]
         members = {}
-        for attr, value in sorted(vars(obj).items()):
-            if attr.startswith("_") or inspect.ismodule(value) or not callable(value):
+        for attr, value in sorted(names, key=lambda item: item[0]):
+            if inspect.ismodule(value) or not callable(value):
                 continue
             try:
                 members[attr] = _describe(value, attr)
@@ -248,8 +254,9 @@ def _call(fn, args, kwargs, max_items):
     before = _dumps((args, kwargs))
     try:
         kind, value, truncated = _finish(fn(*args, **kwargs), max_items)
-    except (KeyboardInterrupt, SystemExit, GeneratorExit):
-        raise
+    except (KeyboardInterrupt, SystemExit) as exc:
+        # raised by the function: the caller stops, as it would if the function ran there
+        return ("stop", type(exc).__name__, False, None)
     except BaseException as exc:  # noqa: BLE001 - Rust panics are BaseExceptions
         return ("raise", _exception(exc), False, _changed_args(before, args, kwargs))
     if kind == "iter":

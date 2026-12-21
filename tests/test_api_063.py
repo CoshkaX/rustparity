@@ -125,3 +125,13 @@ def test_other_python_and_command_line(modules, capsys):
     assert "missing in impl" in capsys.readouterr().out
     assert main(["api", ref, ref, "--format", "json"]) == 0
     assert main(["api", ref, f"{impl}:Box"]) == 2
+
+
+def test_all_defines_the_api(tmp_path):
+    (tmp_path / "with_all.py").write_text(
+        "import functools\n__all__ = ['part', 'f']\n"
+        "def _base(a, b, c=3): return a\npart = functools.partial(_base, 1)\n"
+        "def f(x): ...\ndef helper(y): ...\nclass Internal: ...\n")
+    (tmp_path / "port.py").write_text("def part(b, c=3): ...\ndef f(x): ...\n")
+    r = api_diff(str(tmp_path / "with_all.py"), str(tmp_path / "port.py"))
+    assert r.ok and {e.name for e in r.entries} == {"part", "f"}, r

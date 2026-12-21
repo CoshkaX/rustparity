@@ -285,7 +285,7 @@ def api_diff(ref: Any, impl: Any, *, stub: Any = None) -> ApiReport:
     if r["kind"] == "module" or i["kind"] == "module":
         if r["kind"] != i["kind"]:
             raise TypeError(f"compare a module with a module (got a {r['kind']} and a {i['kind']})")
-        if str(r.get("file") or "").endswith(".py"):
+        if str(r.get("file") or "").endswith(".py") and not r.get("exports"):
             # like scan: only what a Python reference module defines, not what it imports
             # (typing.Any, math.exp...). Not for extension modules: PyO3 gives the classes of a
             # submodule such as cramjam.snappy another __module__ than the submodule's name.

@@ -74,7 +74,11 @@ class _Worker:
 
     def _send(self, message: tuple) -> None:
         assert self.proc is not None and self.proc.stdin is not None
-        data = pickle.dumps(message, protocol=_PROTOCOL)
+        try:
+            data = pickle.dumps(message, protocol=_PROTOCOL)
+        except Exception as exc:  # noqa: BLE001 - e.g. a lambda among the arguments
+            raise UsageError(f"cannot send the arguments to the other Python process: they must be "
+                             f"picklable ({type(exc).__name__}: {exc})") from None
         self.proc.stdin.write(struct.pack(">Q", len(data)) + data)
         self.proc.stdin.flush()
 
@@ -166,20 +170,35 @@ def _stand_in_class(module: str, qualname: str, base: type = object) -> type:
     return _CLASSES[key]
 
 
-def _rebuild(value: Any) -> Any:
-    if isinstance(value, tuple) and len(value) == 5 and value[0] == "__rp_obj__":
+def _rebuild(value: Any, seen: dict[int, Any] | None = None) -> Any:
+    """Turn the stand-ins for unpicklable objects back into objects, keeping shared and cyclic
+    containers as they are (a list holding itself stays one list)."""
+    if seen is None:
+        seen = {}
+    if id(value) in seen:
+        return seen[id(value)]
+    if type(value) is tuple and len(value) == 5 and value[0] == "__rp_obj__":
         _, module, qualname, fields, text = value
         cls = _stand_in_class(module, qualname)
         obj = cls.__new__(cls)
-        obj.__dict__.update({k: _rebuild(v) for k, v in fields.items()})
+        seen[id(value)] = obj
+        obj.__dict__.update({k: _rebuild(v, seen) for k, v in fields.items()})
         obj.__dict__["_rp_repr"] = text  # private: never compared as a field
         return obj
     if type(value) is list:
-        return [_rebuild(v) for v in value]
-    if type(value) is tuple:
-        return tuple(_rebuild(v) for v in value)
+        seen[id(value)] = value
+        value[:] = [_rebuild(v, seen) for v in value]  # in place, so cycles keep pointing at it
+        return value
     if type(value) is dict:
-        return {_rebuild(k): _rebuild(v) for k, v in value.items()}
+        seen[id(value)] = value
+        items = [(_rebuild(k, seen), _rebuild(v, seen)) for k, v in value.items()]
+        value.clear()
+        value.update(items)
+        return value
+    if type(value) is tuple:
+        rebuilt = tuple(_rebuild(v, seen) for v in value)
+        seen[id(value)] = rebuilt
+        return rebuilt
     return value
 
 
@@ -305,6 +324,8 @@ class RemoteFunction:
             for name, old in kwargs.items():
                 if name in new_kwargs:
                     _write_back(old, new_kwargs[name])
+        if kind == "stop":
+            raise KeyboardInterrupt if payload == "KeyboardInterrupt" else SystemExit
         if kind == "raise":
             raise _exception(*payload)
         value = _loads(payload, "result")
