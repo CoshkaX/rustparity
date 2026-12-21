@@ -283,7 +283,7 @@ print(rustparity.api_diff("reference", "my_ext"))   # modules, "pkg:Class" or fu
       `size`/`n_bytes`: positional-only in ref, positional or keyword in impl
   - parse (function): differs
       `encoding`: default 'utf-8' in ref, 'latin-1' in impl
-  - getvalue (method): missing in impl
+  - Buffer.getvalue (method): missing in impl
 ```
 
 It reports names missing from the port, names only the port has, and for the rest: renamed, missing or extra parameters, positional-only or keyword-only parameters on one side only, required ones the other side makes optional, and different defaults. Nothing is called. Signatures come from `inspect.signature`, which PyO3 functions support, or from a `.pyi` stub (`stub=`). With `in_python` it compares the APIs of two releases. CLI: `rustparity api reference.py my_ext`, exit code `1` when something is missing or differs.
