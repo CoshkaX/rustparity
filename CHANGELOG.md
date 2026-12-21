@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.3-1
+A fix for 0.6.3; on PyPI this version is written 0.6.3.post1 (the standard spelling of 0.6.3-1).
+
 - `api_diff` and `scan` found nothing in a Python package without `__all__` that defines its functions in a submodule and imports them into the package (idna 2.x: everything lives in `idna.core`), and still reported PASS. Members defined in the package's own submodules now count; names imported from other modules are still skipped. Found while trying `in_python` on Windows.
 
 ## 0.6.3 B
