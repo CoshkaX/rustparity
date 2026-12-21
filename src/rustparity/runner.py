@@ -35,6 +35,9 @@ class Mismatch:
     original: Case | None = None  # set when the input was shrunk
     similar: int = 0  # other failing inputs grouped under this one (same kind of difference)
     group: str = field(default="", repr=False, compare=False)
+    # like `group`, with only the shape of a text change (inserted, removed or replaced, at the
+    # end or not) instead of its content: what shrinking keeps when `group` changes with every input
+    shrink_key: str = field(default="", repr=False, compare=False)
 
     def __str__(self) -> str:
         head = f"input {self.case!r}"
@@ -54,12 +57,41 @@ def _inputs(k: int) -> str:
 # a bracketed index or key in a result path: [3], ['a]'], [1, 2]
 _PATH_INDEX = re.compile(r"\[(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|[^\]'\"])*\]")
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_.])[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?")
+_WORDS = re.compile(r"[^\W\d_]+")  # runs of letters
+
+
+def _place_key(diff: Difference) -> str:
+    """The place in the result (indexes and keys ignored) and the reason (numbers ignored)."""
+    return f"{_PATH_INDEX.sub('[*]', diff.path)}|{_NUMBER.sub('#', diff.reason)}"
+
+
+def _shape_key(diff: Difference) -> str:
+    """_group_key with only the shape of a text change: inserted, removed or replaced text, and
+    whether it is at the end. Unlike the changed text itself, that survives shrinking the input."""
+    key = _place_key(diff)
+    e, a = diff.expected, diff.actual
+    if isinstance(e, (bytes, bytearray)) and isinstance(a, (bytes, bytearray)):
+        e, a = bytes(e).decode("latin-1"), bytes(a).decode("latin-1")
+    if isinstance(e, str) and isinstance(a, str):
+        e, a = _NUMBER.sub("#", e), _NUMBER.sub("#", a)
+        if e == a:
+            return key + "|numbers written differently"
+        start, limit = 0, min(len(e), len(a))
+        while start < limit and e[start] == a[start]:
+            start += 1
+        end = 0
+        while end < limit - start and e[-1 - end] == a[-1 - end]:
+            end += 1
+        removed, added = e[start:len(e) - end], a[start:len(a) - end]
+        change = "inserted" if not removed else "removed" if not added else "replaced"
+        key += f"|{change}{' at the end' if end == 0 else ''}"
+    return key
 
 
 def _group_key(diff: Difference) -> str:
     """What two value differences must share to be listed as one: the place in the result
     (indexes and keys ignored), the reason (numbers ignored) and, for text, how it differs."""
-    key = f"{_PATH_INDEX.sub('[*]', diff.path)}|{_NUMBER.sub('#', diff.reason)}"
+    key = _place_key(diff)
     e, a = diff.expected, diff.actual
     if isinstance(e, (bytes, bytearray)) and isinstance(a, (bytes, bytearray)):
         e, a = bytes(e).decode("latin-1"), bytes(a).decode("latin-1")
@@ -87,7 +119,9 @@ def _text_change(e: str, a: str) -> str:
     elif start == 0:
         before = "<start of text>"
     else:
-        before = e[max(0, start - 12):start]
+        # the text just before is markup more than content: words in it are left out, so the same
+        # change after "<pre><code>a" and after "<pre><code>b" is one kind
+        before = _WORDS.sub("w", e[max(0, start - 12):start])
     return repr((before, e[start:len(e) - end][:20], a[start:len(a) - end][:20]))
 
 
@@ -278,7 +312,7 @@ def _verdict(ref: Callable, case: Case, r_res: tuple[bool, Any, tuple, dict], i_
         except Exception as exc:  # noqa: BLE001 - a result rustparity cannot compare is a finding, not a crash
             return Mismatch(case, "compare_error", f"could not compare the results: {type(exc).__name__}: {exc}"), False
         if diff:
-            return Mismatch(case, "value", str(diff), group=_group_key(diff)), True
+            return Mismatch(case, "value", str(diff), group=_group_key(diff), shrink_key=_shape_key(diff)), True
         if mutation:
             detail = _mutation(ref, case, (r_args, r_kw), (i_args, i_kw), tol)
             if detail:
@@ -542,15 +576,21 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
             continue  # out of shrink budget: don't add long unshrunk inputs of a kind already shown
         if shrink and shrink_budget > 0:
             shrink_budget -= 1
-            kind, group = mismatch.kind, mismatch.group if group_mismatches else ""
+            kind = mismatch.kind
 
-            def fails_the_same_way(c: Case) -> bool:
-                m = _judge(ref, impl, c, tol, exceptions, check_mutation, invoker)[0] or _NONE
-                # with grouping, keep the kind of difference too (a length bug must not shrink
-                # into an input that shows some other value difference)
-                return m.kind == kind and (not group or getattr(m, "group", "") == group)
+            def fails_like(attr: str, want: str) -> Callable[[Case], bool]:
+                def check_case(c: Case) -> bool:
+                    m = _judge(ref, impl, c, tol, exceptions, check_mutation, invoker)[0] or _NONE
+                    return m.kind == kind and (not want or getattr(m, attr, "") == want)
+                return check_case
 
-            small = shrink_case(case, fails_the_same_way)
+            # with grouping, keep the kind of difference too (a length bug must not shrink into an
+            # input that shows some other value difference). The text that differs is part of
+            # that, and shorter inputs change it (an upper-cased result), so after shrinking as far
+            # as it stays the same, go on keeping only the shape of the text change.
+            small = shrink_case(case, fails_like("group", mismatch.group if group_mismatches else ""))
+            if group_mismatches and mismatch.shrink_key and mismatch.shrink_key != mismatch.group:
+                small = shrink_case(small, fails_like("shrink_key", mismatch.shrink_key))
             if repr(small) != repr(case):
                 key = (repr(small), kind)
                 if key in seen:  # it shrank to an input already met: count it under that entry if listed

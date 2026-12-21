@@ -164,7 +164,14 @@ class _LazyNames(dict):
         if isinstance(node, ast.ClassDef):  # a class the stub declares: use the real one
             return getattr(self.runtime_module, name)
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-            return self._eval(node.value)
+            value = node.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                # a quoted alias (`Number: TypeAlias = "int | float"`) names a type, like a quoted annotation
+                try:
+                    value = ast.parse(value.value, mode="eval").body
+                except SyntaxError:
+                    return value.value  # a plain string, such as __version__
+            return self._eval(value)
         if sys.version_info >= (3, 12) and isinstance(node, ast.TypeAlias) and not node.type_params:
             return self._eval(node.value)
         return _UNRESOLVED

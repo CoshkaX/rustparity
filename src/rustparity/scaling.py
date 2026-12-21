@@ -12,11 +12,14 @@ from __future__ import annotations
 import copy
 import json
 import math
+import operator
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 from xml.sax.saxutils import escape
+
+_ATTR = {'"': "&quot;"}  # escape() leaves quotes alone; inside an attribute they end it
 
 from ._errors import is_result
 from ._stubs import require_stub
@@ -268,7 +271,12 @@ def scale(
     """
     from .runner import _name  # local import avoids a cycle
 
-    sizes = sorted({int(s) for s in sizes})
+    given = list(sizes)
+    try:
+        # operator.index accepts ints (numpy's too) and rejects 1.5 or "10" instead of truncating them
+        sizes = sorted({operator.index(s) for s in given})
+    except TypeError:
+        raise TypeError(f"sizes must be integers, got {given!r}") from None
     if not sizes or sizes[0] < 0:
         raise ValueError("sizes must be non-negative integers")
     cfg = gen_config or GenConfig(special_floats=False, edge_prob=0.0)
@@ -349,7 +357,7 @@ def _render_svg(rep: ScalingReport, title: str | None) -> str:
     title = title or f"{rep.impl_name} vs {rep.ref_name}"
 
     head = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
-            f'role="img" aria-label="{escape(title)}: {escape(rep.verdict)}">',
+            f'role="img" aria-label="{escape(title, _ATTR)}: {escape(rep.verdict, _ATTR)}">',
             "<style>"
             ".bg{fill:#ffffff}.ink{fill:#191919}.ink2{fill:#666666}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}"
             ".cross{stroke:#666666}"
