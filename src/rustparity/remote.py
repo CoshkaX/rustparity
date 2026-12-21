@@ -57,6 +57,7 @@ class _Worker:
         self._start()
 
     def _start(self) -> None:
+        self._discard()  # after a crash: release the dead process's pipes
         source = Path(__file__).with_name("_worker.py").read_text(encoding="utf-8")
         try:
             self.proc = subprocess.Popen([self.python, "-I", "-c", source], stdin=subprocess.PIPE,
@@ -133,7 +134,22 @@ class _Worker:
                 self.proc.wait(timeout=5)
             except Exception:  # noqa: BLE001
                 self.proc.kill()
-        self.proc = None
+        self._discard()
+
+    def _discard(self) -> None:
+        """Close the pipes of the current process and reap it."""
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        for pipe in (proc.stdin, proc.stdout):
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except OSError:
+                pass
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
 
 
 _WORKERS: dict[tuple[str, str], _Worker] = {}
