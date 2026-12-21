@@ -9,10 +9,12 @@ from __future__ import annotations
 import dataclasses
 import decimal
 import fractions
+import io
 import math
 import numbers
 import re
 import threading
+import types
 import warnings
 from dataclasses import dataclass
 from typing import Any
@@ -206,6 +208,9 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
     if tol.strict_types and isinstance(e, _bytes) and isinstance(a, _bytes) and type(e) is not type(a):
         return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
 
+    if isinstance(e, (io.BytesIO, io.StringIO)) and isinstance(a, (io.BytesIO, io.StringIO)):
+        return _compare_streams(e, a, tol, path)
+
     if isinstance(e, BaseException) and isinstance(a, BaseException):
         # exception objects returned as values (a validator's list of errors) compare by identity;
         # they agree when they are of the same class with the same arguments
@@ -250,10 +255,19 @@ def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
         if type(e).__eq__ is not object.__eq__:
             return _NOT_PORTED  # the class's own equality already said no
         if not _is_heap_type(type(e)):
-            # interpreter internals (generators, frames, functions, modules, ...): their attributes
+            if isinstance(e, _FUNCTION_TYPES):
+                # two function objects (lru_cache() makes a new one per call): their names say
+                # nothing about what they compute (make_adder(1) and make_adder(2) share one)
+                return Difference(path, "function objects can't be compared (only the same function is "
+                                        "equal); compare what they return instead", e, a)
+            if not _field_names(e) and not _field_names(a):
+                return _opaque(e, a, path)
+            # other interpreter internals (generators, frames, modules, ...): their attributes
             # lead into frames and globals, which says nothing about the results
             return _NOT_PORTED
         e_fields, a_fields = _all_fields(e), _all_fields(a)
+        if not e_fields and not a_fields:
+            return _opaque(e, a, path)
     else:
         if tol.strict_types or type(e).__name__ != type(a).__name__:
             return _NOT_PORTED
@@ -313,6 +327,29 @@ def _safe_repr(x: Any) -> str | None:
 
 
 _HEAPTYPE = 1 << 9  # Py_TPFLAGS_HEAPTYPE
+
+
+def _compare_streams(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
+    """io.BytesIO / io.StringIO: by their contents and position, which their methods hide from
+    the field-by-field comparison (where only `closed` is public)."""
+    if type(e) is not type(a) and (tol.strict_types or type(e).__name__ != type(a).__name__):
+        return Difference(path, f"{type(e).__name__} vs {type(a).__name__}", e, a)
+    if e.closed or a.closed:
+        return None if e.closed and a.closed else Difference(f"{path}.closed", "one is closed", e.closed, a.closed)
+    return (_compare(e.getvalue(), a.getvalue(), tol, f"{path}.getvalue()")
+            or _compare(e.tell(), a.tell(), tol, f"{path}.tell()"))
+
+
+def _opaque(e: Any, a: Any, path: str) -> Difference:
+    """Two objects whose state can't be seen (zlib.compressobj(), io.BytesIO): their state may be
+    behind methods, so they are not assumed equal; say why they can't be compared."""
+    name = type(e).__name__
+    return Difference(path, f"{name} objects can't be compared: they have no public data and no __eq__; "
+                            f"compare something they produce instead (wrap the functions)", e, a)
+
+
+_FUNCTION_TYPES = (types.FunctionType, types.BuiltinFunctionType, types.MethodType, types.BuiltinMethodType,
+                   types.MethodWrapperType, types.WrapperDescriptorType, types.MethodDescriptorType)
 
 
 def _is_heap_type(t: type) -> bool:

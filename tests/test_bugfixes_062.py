@@ -79,3 +79,31 @@ def test_the_same_text_change_after_different_words_is_one_group():
 
     r = check(ref, impl, [["alpha"], ["beta"], ["gamma", "delta"], ["x"]], shrink=False)
     assert len(r.mismatches) == 1 and r.mismatches[0].similar == 3
+
+
+def test_byte_and_text_streams_compare_by_contents_and_position():
+    # their only public field is `closed`, so two different streams used to compare equal
+    import io
+
+    from rustparity.compare import Tolerance, compare
+
+    assert compare(io.BytesIO(b"ab"), io.BytesIO(b"ab"), Tolerance()) is None
+    assert ".getvalue()" in compare(io.BytesIO(b"a"), io.BytesIO(b"b"), Tolerance()).path
+    moved = io.BytesIO(b"ab")
+    moved.read(1)
+    assert compare(io.BytesIO(b"ab"), moved, Tolerance()).path == "$.tell()"
+    assert compare(io.StringIO("é"), io.StringIO("é"), Tolerance()) is None
+
+
+def test_objects_without_visible_state_are_reported_with_a_reason():
+    import zlib
+
+    from rustparity.compare import Tolerance, compare
+
+    class Marker:
+        pass
+
+    for e, a in ((zlib.compressobj(), zlib.compressobj()), (Marker(), Marker())):
+        assert "can't be compared" in compare(e, a, Tolerance()).reason
+    assert "can't be compared" in compare(lambda: 1, lambda: 2, Tolerance()).reason
+    assert compare(len, len, Tolerance()) is None
