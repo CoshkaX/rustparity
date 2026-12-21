@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2
+- Failing inputs of functions that return text are shrunk again. Since 0.6.0 shrinking had to keep the text that differs, which changes with every shorter input, so such inputs were barely shrunk (`'hello world! this is long'` instead of `'!'`). Shrinking now keeps the text change as far as it can and then only its shape (text inserted, removed or replaced, at the end or not), so a missing final newline still never shrinks into another kind of difference.
+- The same text change after different words is grouped once: the words just before the change are left out of the grouping. Testing markdown-it-pyrs, a newline added at the end of a code block was listed once per word in the block; the report went from 12 entries to 7.
+- The SVG from `scale` is valid when a function's name contains a quote (`"`), which ended the `aria-label` attribute; names such as `f.<locals>.g` and `<lambda>` were already escaped elsewhere.
+- `scale(sizes=...)` rejects sizes that are not integers (`1.5`, `"10"`) instead of truncating them or failing with a bare `int()` error.
+- Quoted type aliases in stubs (`Number: TypeAlias = "int | float"`) are resolved; they were left as text, so no inputs could be generated for parameters that use them.
+
 ## 0.6.1
 - An optional parameter given through `strategies=` is passed by position when every positional parameter before it has a value, instead of by name. Passing it by name failed when the other function named it differently or took it only by position: comparing `io.BytesIO` with cramjam's `Buffer` (`read(size, /)` vs `read(n_bytes)`) needed a wrapper class.
 - `Report`, `ScanReport` and `ScalingReport` are false when something failed, so `assert check(ref, impl)` and `if not report:` work. They used to be always true, so such an assert passed whatever the result.

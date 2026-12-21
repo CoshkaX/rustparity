@@ -19,13 +19,13 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 from xml.sax.saxutils import escape
 
-_ATTR = {'"': "&quot;"}  # escape() leaves quotes alone; inside an attribute they end it
-
 from ._errors import is_result
 from ._stubs import require_stub
 from ._invoke import Invoker, wants_async
 from .compare import Tolerance, compare
 from .generate import Case, GenConfig, GenerationError, case_for_size
+
+_ATTR = {'"': "&quot;"}  # escape() leaves quotes alone; inside an attribute they end it
 
 DEFAULT_SIZES = (10, 100, 1_000, 10_000, 100_000)
 

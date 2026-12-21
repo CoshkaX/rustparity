@@ -76,12 +76,7 @@ def _shape_key(diff: Difference) -> str:
         e, a = _NUMBER.sub("#", e), _NUMBER.sub("#", a)
         if e == a:
             return key + "|numbers written differently"
-        start, limit = 0, min(len(e), len(a))
-        while start < limit and e[start] == a[start]:
-            start += 1
-        end = 0
-        while end < limit - start and e[-1 - end] == a[-1 - end]:
-            end += 1
+        start, end = _changed_span(e, a)
         removed, added = e[start:len(e) - end], a[start:len(a) - end]
         change = "inserted" if not removed else "removed" if not added else "replaced"
         key += f"|{change}{' at the end' if end == 0 else ''}"
@@ -100,6 +95,17 @@ def _group_key(diff: Difference) -> str:
     return key
 
 
+def _changed_span(e: str, a: str) -> tuple[int, int]:
+    """Length of the common start and of the common end (not overlapping it) of two texts."""
+    start, limit = 0, min(len(e), len(a))
+    while start < limit and e[start] == a[start]:
+        start += 1
+    end = 0
+    while end < limit - start and e[-1 - end] == a[-1 - end]:
+        end += 1
+    return start, end
+
+
 def _text_change(e: str, a: str) -> str:
     """Where two texts first differ and how: the text just before the change, what the
     expected text has there and what the actual has, with numbers ignored. Texts that differ
@@ -107,13 +113,7 @@ def _text_change(e: str, a: str) -> str:
     e, a = _NUMBER.sub("#", e), _NUMBER.sub("#", a)
     if e == a:
         return "numbers written differently"
-    start = 0
-    limit = min(len(e), len(a))
-    while start < limit and e[start] == a[start]:
-        start += 1
-    end = 0
-    while end < limit - start and e[-1 - end] == a[-1 - end]:
-        end += 1
+    start, end = _changed_span(e, a)
     if end == 0 and start in (len(e), len(a)):
         before = "<end of text>"  # e.g. a missing final newline, whatever the text was
     elif start == 0:
