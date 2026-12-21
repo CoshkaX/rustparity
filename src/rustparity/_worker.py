@@ -275,8 +275,13 @@ def _changed_args(before, args, kwargs):
 
 
 def main():
-    _STREAMS["out"], _STREAMS["in"] = sys.stdout.buffer, sys.stdin.buffer
-    sys.stdout = sys.stderr  # stray prints in the loaded code must not corrupt the messages
+    # Messages go to a copy of the original stdout. File descriptor 1 itself is pointed at stderr,
+    # so that output written straight to it (Rust's println!, C's printf) can't corrupt them.
+    sys.stdout.flush()
+    _STREAMS["out"] = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)
+    _STREAMS["in"] = sys.stdin.buffer
+    sys.stdout = sys.stderr
     loaded = {}
     while True:
         message = _receive()

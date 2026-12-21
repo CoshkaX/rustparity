@@ -172,3 +172,11 @@ def test_a_class_of_another_process_is_for_api_diff_only(tmp_path, monkeypatch):
         remote_box()
     with pytest.raises(TypeError, match="can't drive a class of another Python process"):
         check_class(remote_box, Box)
+
+
+def test_output_written_straight_to_stdout_does_not_break_the_messages(tmp_path, monkeypatch):
+    # Rust's println! and C's printf bypass sys.stdout
+    (tmp_path / "fdlib.py").write_text("import os\ndef noisy(x: int) -> int:\n"
+                                       "    os.write(1, b'debug output\\n')\n    return x\n")
+    monkeypatch.chdir(tmp_path)
+    assert in_python(sys.executable, "fdlib:noisy")(5) == 5

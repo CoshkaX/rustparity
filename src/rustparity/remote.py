@@ -101,7 +101,13 @@ class _Worker:
         raise RemoteError(f"in {self.python}: {reply[1]}")
 
     def _crash_text(self) -> str:
-        code = self.proc.wait(timeout=10) if self.proc is not None else None
+        if self.proc is None:
+            return f"the Python process {self.python} is gone"
+        try:
+            code = self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:  # it closed its pipe but kept running: end it
+            self.proc.kill()
+            code = self.proc.wait()
         return f"the Python process {self.python} exited with code {code} during the call"
 
     def request(self, message: tuple) -> Any:
