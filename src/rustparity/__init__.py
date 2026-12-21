@@ -16,4 +16,4 @@ __all__ = [
     "assert_parity", "assert_same", "case_for_size", "cases_from_signature", "check", "check_class", "compare",
     "load_calls", "match_functions", "parity_test", "parity_tests", "record", "scale", "scan", "shrink_case",
 ]
-__version__ = "0.6.1"
+__version__ = "0.6.2"
