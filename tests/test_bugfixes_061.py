@@ -3,7 +3,7 @@
 import inspect
 import io
 
-from hypothesis import strategies as st
+import pytest
 
 from rustparity import check, check_class
 from rustparity.generate import _param_plan
@@ -24,6 +24,8 @@ def test_optional_parameters_from_strategies_go_by_position_when_nothing_is_skip
 
 
 def test_optional_parameter_named_differently_or_positional_only_on_the_other_side():
+    st = pytest.importorskip("hypothesis.strategies")
+
     # io.BytesIO.read takes `size` by position only; the port names it `n_bytes`
     class Buffer:
         def __init__(self, data: bytes = b""):
@@ -46,8 +48,6 @@ def test_optional_parameter_named_differently_or_positional_only_on_the_other_si
 
 
 def test_reports_are_false_when_something_failed():
-    import pytest
-
     from rustparity import scale
 
     def double(x: int) -> int:
