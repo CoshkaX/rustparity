@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -206,10 +207,19 @@ def _compare_one(label: str, r: tuple, i: tuple) -> list[str]:
     if r[2] != i[2]:
         out.append(f"`{label}`: {'optional' if r[2] else 'required'} in ref, "
                    f"{'optional' if i[2] else 'required'} in impl")
-    elif r[2] and r[3] is not None and i[3] is not None and r[3] != i[3] \
+    elif r[2] and r[3] is not None and i[3] is not None and _default(r[3]) != _default(i[3]) \
             and r[3] not in _UNKNOWN_DEFAULTS and i[3] not in _UNKNOWN_DEFAULTS:
         out.append(f"`{label}`: default {r[3]} in ref, {i[3]} in impl")
     return out
+
+
+_ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
+
+
+def _default(text: str) -> str:
+    """A default as written, without memory addresses: a sentinel object (`<_unspecified object at
+    0x7f08...>`) is the same default in two processes even though its address differs."""
+    return _ADDRESS.sub("", text)
 
 
 def _what(p: tuple) -> str:

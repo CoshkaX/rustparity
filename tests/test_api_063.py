@@ -135,3 +135,12 @@ def test_all_defines_the_api(tmp_path):
     (tmp_path / "port.py").write_text("def part(b, c=3): ...\ndef f(x): ...\n")
     r = api_diff(str(tmp_path / "with_all.py"), str(tmp_path / "port.py"))
     assert r.ok and {e.name for e in r.entries} == {"part", "f"}, r
+
+
+def test_sentinel_defaults_with_addresses_match_across_processes(tmp_path, monkeypatch):
+    # numpy.errstate: a default `<_unspecified object at 0x7f...>` has another address in each process
+    (tmp_path / "sentinel_mod.py").write_text(
+        "class _Unset:\n    pass\n_UNSET = _Unset()\ndef f(x, call=_UNSET): ...\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert api_diff(in_python(sys.executable, "sentinel_mod"), "sentinel_mod").ok
