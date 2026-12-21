@@ -8,7 +8,7 @@ import types
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
-from ._loading import load_module
+from ._loading import defined_in, load_module
 from .generate import GenerationError
 from .runner import Report, check
 
@@ -18,7 +18,7 @@ def _public_functions(module: types.ModuleType, *, defined_here: bool) -> dict[s
     for name, obj in vars(module).items():
         if name.startswith("_") or inspect.isclass(obj) or inspect.ismodule(obj) or not callable(obj):
             continue
-        if defined_here and getattr(obj, "__module__", None) != module.__name__:
+        if defined_here and not defined_in(getattr(obj, "__module__", None), module.__name__):
             continue  # skip helpers imported into the reference module (math.exp, typing.List, ...)
         out[name] = obj
     return out

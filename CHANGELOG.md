@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- `api_diff` and `scan` found nothing in a Python package without `__all__` that defines its functions in a submodule and imports them into the package (idna 2.x: everything lives in `idna.core`), and still reported PASS. Members defined in the package's own submodules now count; names imported from other modules are still skipped. Found while trying `in_python` on Windows.
+
 ## 0.6.3 B
 A "B" release is a big update within the same series: new features, no breaking changes. The package version on PyPI is 0.6.3.
 

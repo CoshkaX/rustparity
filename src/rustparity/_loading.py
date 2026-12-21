@@ -13,6 +13,15 @@ from typing import Callable
 _LOADED_FROM_FILES: set[str] = set()  # module names this process loaded from .py paths
 
 
+def defined_in(member_module: object, module_name: str) -> bool:
+    """Whether something whose ``__module__`` is ``member_module`` belongs to the module
+    ``module_name``: defined there or in one of its submodules (a package such as idna 2.x defines
+    everything in idna.core and imports it into idna), not imported from elsewhere."""
+    return isinstance(member_module, str) and (
+        member_module == module_name or member_module.startswith(module_name + ".")
+    )
+
+
 def load_module(target: str | types.ModuleType) -> types.ModuleType:
     if isinstance(target, types.ModuleType):
         return target

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import _worker
-from ._loading import load_callable, load_module
+from ._loading import defined_in, load_callable, load_module
 from ._stubs import StubError, require_stub, stub_params
 from .remote import is_remote
 
@@ -300,7 +300,8 @@ def api_diff(ref: Any, impl: Any, *, stub: Any = None) -> ApiReport:
             # (typing.Any, math.exp...). Not for extension modules: PyO3 gives the classes of a
             # submodule such as cramjam.snappy another __module__ than the submodule's name.
             r = dict(r, members={k: v for k, v in (r.get("members") or {}).items()
-                                 if v.get("module") in (None, r.get("module"))})
+                                 if v.get("module") is None
+                                 or defined_in(v.get("module"), str(r.get("module")))})
         _compare_members("", r, i, report.entries)
     else:
         _compare_described(r["name"], r, i, report.entries)  # the header names both
