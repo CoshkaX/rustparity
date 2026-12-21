@@ -57,7 +57,7 @@ def _inputs(k: int) -> str:
 # a bracketed index or key in a result path: [3], ['a]'], [1, 2]
 _PATH_INDEX = re.compile(r"\[(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|[^\]'\"])*\]")
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_.])[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?")
-_WORDS = re.compile(r"[^\W\d_]+")  # runs of letters
+_WORDS = re.compile(r"[^\W\d_]+(?:[ \t]+[^\W\d_]+)*")  # words, and words separated by spaces
 
 
 def _place_key(diff: Difference) -> str:
@@ -121,7 +121,7 @@ def _text_change(e: str, a: str) -> str:
     else:
         # the text just before is markup more than content: words in it are left out, so the same
         # change after "<pre><code>a" and after "<pre><code>b" is one kind
-        before = _WORDS.sub("w", e[max(0, start - 12):start])
+        before = _WORDS.sub("w", e[max(0, start - 200):start])[-12:]
     return repr((before, e[start:len(e) - end][:20], a[start:len(a) - end][:20]))
 
 
