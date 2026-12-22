@@ -228,3 +228,22 @@ def test_a_port_that_stores_what_the_reference_computes():
             self.x = x
     Less.__name__ = "Thing"
     assert "fields differ" in compare(Stored(1, 2), Less(1)).reason
+
+
+@dataclasses.dataclass
+class Branch:
+    n: int
+    parts: list["Branch"]
+    by_name: "dict[str, Branch] | None"
+    pair: tuple[int, "list[Branch]"]
+
+
+def walk(b: list["Branch"], c: Branch) -> int:
+    return len(b) + c.n
+
+
+def test_quoted_names_inside_other_hints():
+    # Python 3.10 leaves these as strings
+    cases = list(cases_from_signature(walk, 40))
+    assert all(type(x) is Branch for c in cases for x in [*c.args[0], c.args[1], *c.args[1].parts])
+    assert any(c.args[0] for c in cases) and any(c.args[1].parts for c in cases)

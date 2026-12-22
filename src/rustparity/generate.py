@@ -52,6 +52,35 @@ if sys.version_info >= (3, 12):
     _ABSTRACT[collections.abc.Buffer] = bytes
 
 
+def _type_hints(obj: Any) -> dict[str, Any]:
+    hints = typing.get_type_hints(obj)
+    if sys.version_info >= (3, 11):
+        return hints
+    # Python 3.10 leaves the quoted part of list["Node"] as a string
+    fn = inspect.unwrap(obj) if callable(obj) and not isinstance(obj, type) else obj
+    names = getattr(fn, "__globals__", None) or vars(sys.modules.get(getattr(obj, "__module__", None) or "", typing))
+    if isinstance(obj, type):
+        names = {obj.__name__: obj, **names}
+    return {k: _unquote(h, names) for k, h in hints.items()}
+
+
+def _unquote(hint: Any, names: dict[str, Any]) -> Any:
+    if isinstance(hint, str):
+        try:
+            return _unquote(eval(hint, dict(names)), names)  # noqa: S307 - as get_type_hints does
+        except Exception:  # noqa: BLE001 - reported later as a hint without a generator
+            return hint
+    origin, args = typing.get_origin(hint), typing.get_args(hint)
+    if not args or origin in (typing.Literal, collections.abc.Callable):
+        return hint
+    new = tuple(_unquote(a, names) for a in args)
+    if all(a is b for a, b in zip(args, new)):
+        return hint
+    if origin is typing.Union or origin is types.UnionType:
+        return typing.Union[new]
+    return types.GenericAlias(origin, new)
+
+
 _NEW_TYPE = type(typing.NewType("_probe", int))
 _ALIAS_TYPE = getattr(typing, "TypeAliasType", None)  # `type X = ...`, Python 3.12+
 
@@ -351,7 +380,7 @@ class Generator:
                 f"{cls.__name__}: {what} nested more than {_MAX_DATACLASS_DEPTH} levels deep "
                 f"(does a field always contain the same {what}?); pass explicit inputs")
         try:
-            hints = typing.get_type_hints(cls)
+            hints = _type_hints(cls)
         except Exception as exc:  # unresolvable forward reference, bad annotation, ...
             raise GenerationError(f"cannot resolve the type hints of {what} {cls.__name__}: {exc}") from exc
         untyped = [n for n in names if n not in hints]
@@ -695,7 +724,7 @@ def _runtime_params(fn: Callable) -> tuple[list[tuple[str, Any, Any, bool]] | No
     resolve_error: Exception | None = None
     try:
         source = _hint_source(fn)
-        hints = typing.get_type_hints(source) if source is not None else {}
+        hints = _type_hints(source) if source is not None else {}
     except Exception as exc:  # noqa: BLE001 - e.g. a forward reference to an undefined name
         hints, resolve_error = {}, exc
     out, annotated, variadic = [], False, False
