@@ -28,6 +28,7 @@ import uuid
 from dataclasses import InitVar, dataclass, field, fields, is_dataclass
 from typing import Any, Callable, Iterator
 
+from ._text import message, show
 from ._stubs import _MISSING  # a parameter without a type hint
 
 try:
@@ -81,16 +82,6 @@ def _concrete(hint: Any) -> Any:
 
 class GenerationError(TypeError):
     """Inputs cannot be generated automatically (missing or unsupported type hints). Pass ``inputs=``."""
-
-
-def show(value: Any) -> str:
-    """repr(value), but for BytesIO and StringIO their contents and position, not their address."""
-    if type(value) in (io.BytesIO, io.StringIO):
-        if value.closed:
-            return f"<closed {type(value).__name__}>"
-        at = f" at {value.tell()}" if value.tell() else ""
-        return f"{type(value).__name__}({value.getvalue()!r}){at}"
-    return repr(value)
 
 
 def fingerprint(value: Any) -> Any:
@@ -375,7 +366,7 @@ class Generator:
             except Exception as exc:  # noqa: BLE001 - __post_init__ checks its fields
                 error = exc
         raise GenerationError(f"{cls.__name__} rejected 100 random sets of fields (the last with "
-                              f"{type(error).__name__}: {error}); pass explicit inputs") from error
+                              f"{type(error).__name__}: {message(error)}); pass explicit inputs") from error
 
     def _dataclass(self, cls: type) -> Any:
         init_vars = [n for n, f in cls.__dataclass_fields__.items()  # type: ignore[attr-defined]

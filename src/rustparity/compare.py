@@ -22,12 +22,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._invoke import Iterated
+from ._text import message, show
 
 try:  # numpy is optional at import time
     import numpy as np
 except ImportError:  # pragma: no cover
     np = None  # type: ignore[assignment]
 
+_BOOLS = (bool, np.bool_) if np is not None else (bool,)
 _NP_TIMES = (np.datetime64, np.timedelta64) if np is not None else ()
 
 
@@ -55,16 +57,18 @@ class Difference:
 
 
 def _short(x: Any, limit: int = 200) -> str:
-    s = repr(x)
+    s = show(x)
     return s if len(s) <= limit else s[: limit - 3] + "..."
 
 
 @dataclass(frozen=True)
 class _Frame:
-    """Normalized pandas / polars DataFrame: column names and one numpy array per column."""
+    """Normalized pandas / polars / Arrow table: column names, the values of each column (by
+    position: names can repeat) and the number of rows."""
 
     columns: tuple
-    data: dict
+    data: list
+    rows: int
 
 
 def _kind(x: Any) -> tuple[str, str]:
@@ -86,10 +90,17 @@ def normalize(x: Any) -> Any:
     if mod in ("jax", "jaxlib") or name == "ArrayImpl":
         return np.asarray(x)
     if mod in ("pandas", "polars") and name == "DataFrame":
-        return _Frame(tuple(str(c) for c in x.columns),
-                      {str(c): np.asarray(x[c].to_numpy()) for c in x.columns})
-    if mod in ("pandas", "polars") and name == "Series":
+        columns = [x.iloc[:, i] for i in range(x.shape[1])] if mod == "pandas" else x.get_columns()
+        return _Frame(tuple(str(c) for c in x.columns), [np.asarray(c.to_numpy()) for c in columns], x.shape[0])
+    if mod in ("pandas", "polars") and (name == "Series" or name.endswith("Index")):
         return np.asarray(x.to_numpy())
+    if mod == "pyarrow":
+        if name in ("Table", "RecordBatch"):
+            return _Frame(tuple(x.schema.names), [c.to_pylist() for c in x.columns], x.num_rows)
+        if name.endswith("Array"):
+            return x.to_pylist()
+        if name.endswith("Scalar"):
+            return x.as_py()
     if np is not None and isinstance(x, np.generic):
         item = x.item()
         if isinstance(x, _NP_TIMES) and isinstance(item, int):
@@ -119,12 +130,14 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
 
 
 def _strict_keys(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
-    """Equal sets, or dicts with equal keys, under strict_types: 1, 1.0 and True are one key to
-    Python, so look at the types too."""
+    """Equal sets, or dicts with equal keys: 1, 1.0 and True are one key to Python, but a bool never
+    matches a number, and under strict_types no type matches another."""
+    if not tol.strict_types and 0 not in e and 1 not in e:
+        return None  # only these two equal a bool
     others = {k: k for k in a}
     for k in e:
-        if k is not others[k]:
-            d = _compare(k, others[k], tol, f"{path}[key {k!r}]")
+        if k is not others[k] and (tol.strict_types or isinstance(k, _BOOLS) or isinstance(others[k], _BOOLS)):
+            d = _compare(k, others[k], tol, f"{path}[key {show(k)}]")
             if d:
                 return d
     return None
@@ -161,9 +174,11 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
             # .item() gives an int for nanoseconds and a datetime for microseconds
             expected, actual = np.asarray(expected), np.asarray(actual)
         e, a = _unwrap(normalize(expected)), _unwrap(normalize(actual))
-    if tol.strict_types and (e is not expected or a is not actual) and _unwrap(expected) is not expected \
-            and type(expected) is not type(actual):
-        return Difference(path, f"type {type(expected).__name__} vs {type(actual).__name__}", expected, actual)
+        if type(e) is type(a) and type(e).__name__ in ("NAType", "NaTType"):  # pandas' missing values
+            return None if tol.equal_nan else Difference(path, "missing value (equal_nan=False)", e, a)
+        if (tol.strict_types and type(expected) is not type(actual)
+                and (_unwrap(expected) is not expected or _unwrap(actual) is not actual)):
+            return Difference(path, f"type {type(expected).__name__} vs {type(actual).__name__}", expected, actual)
 
     if isinstance(e, Iterated) or isinstance(a, Iterated):
         return _compare_iterated(e, a, tol, path)
@@ -181,13 +196,13 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
 
     if isinstance(e, _Frame) or isinstance(a, _Frame):
         if not (isinstance(e, _Frame) and isinstance(a, _Frame)):
-            def name(x: Any) -> str:
-                return "DataFrame" if isinstance(x, _Frame) else type(x).__name__
-            return Difference(path, f"{name(e)} vs {name(a)}", expected, actual)
+            return Difference(path, f"{type(expected).__name__} vs {type(actual).__name__}", expected, actual)
         if e.columns != a.columns:
             return Difference(path, "frame columns differ", list(e.columns), list(a.columns))
-        for c in e.columns:
-            d = _compare_arrays(e.data[c], a.data[c], tol, f"{path}[{c!r}]")
+        if e.rows != a.rows:
+            return Difference(path, f"{e.rows} vs {a.rows} rows", expected, actual)
+        for c, x, y in zip(e.columns, e.data, a.data):
+            d = _compare(x, y, tol, f"{path}[{c!r}]")
             if d:
                 return d
         return None
@@ -209,13 +224,12 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
                 d = _compare_nan_keyed(e, a, tol, path)
                 if d is not _NOT_NAN_KEYS:
                     return d
-            return Difference(path, "dict keys differ", sorted(map(repr, e)), sorted(map(repr, a)))
-        if tol.strict_types:
-            d = _strict_keys(e, a, tol, path)
-            if d:
-                return d
+            return Difference(path, "dict keys differ", sorted(map(show, e)), sorted(map(show, a)))
+        d = _strict_keys(e, a, tol, path)
+        if d:
+            return d
         for k in e:
-            d = _compare(e[k], a[k], tol, f"{path}[{k!r}]")
+            d = _compare(e[k], a[k], tol, f"{path}[{show(k)}]")
             if d:
                 return d
         return None
@@ -235,7 +249,7 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
         if tol.strict_types and type(e) is not type(a):
             return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
         if e == a:
-            return _strict_keys(e, a, tol, path) if tol.strict_types else None
+            return _strict_keys(e, a, tol, path)
         if len(e) == len(a):
             # Elements only one side has exactly (NaN != NaN, floats off by rounding, tuples holding
             # NaN, ...) are paired up with the normal rules; the match must be one-to-one.
@@ -280,7 +294,7 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
         equal = bool(e == a)
     except Exception as exc:  # noqa: BLE001
         d = _compare_ported_object(e, a, tol, path)
-        return d if d is not _NOT_PORTED else Difference(path, f"not comparable ({exc})", e, a)
+        return d if d is not _NOT_PORTED else Difference(path, f"not comparable ({message(exc)})", e, a)
     if not equal:
         d = _compare_ported_object(e, a, tol, path)
         if d is not _NOT_PORTED:
@@ -358,7 +372,7 @@ def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
             try:
                 ev, av = getattr(e, name), getattr(a, name)
             except Exception as exc:  # noqa: BLE001
-                return Difference(f"{path}.{name}", f"cannot read the field ({type(exc).__name__}: {exc})", e, a)
+                return Difference(f"{path}.{name}", f"cannot read the field ({type(exc).__name__}: {message(exc)})", e, a)
             d = _compare(ev, av, tol, f"{path}.{name}")
             if d:
                 return d
@@ -498,6 +512,10 @@ def _is_nan(x: Any) -> bool:
     return isinstance(x, floating) and math.isnan(x)
 
 
+def _has_nan(key: Any) -> bool:
+    return any(map(_has_nan, key)) if isinstance(key, tuple) else _is_nan(key)
+
+
 _NOT_NAN_KEYS = object()  # the key sets differ for a reason other than NaN keys
 
 
@@ -509,16 +527,25 @@ def _compare_nan_keyed(e: dict, a: dict, tol: Tolerance, path: str) -> Any:
     the NaN keys are matched by their values instead. Returns None (match), a
     Difference, or ``_NOT_NAN_KEYS`` if NaN keys don't explain the difference.
     """
-    e_nan, a_nan = [k for k in e if _is_nan(k)], [k for k in a if _is_nan(k)]
+    e_nan, a_nan = [k for k in e if _has_nan(k)], [k for k in a if _has_nan(k)]
     if not (e_nan or a_nan) or len(e_nan) != len(a_nan):
         return _NOT_NAN_KEYS
-    if {k for k in e if not _is_nan(k)} != {k for k in a if not _is_nan(k)}:
+    if {k for k in e if not _has_nan(k)} != {k for k in a if not _has_nan(k)}:
         return _NOT_NAN_KEYS
+    if any(isinstance(k, tuple) for k in e_nan + a_nan):  # (nan, 1): the rest of the key counts too
+        exact = dataclasses.replace(tol, rtol=0.0, atol=0.0)
+        if len(e_nan) > 300 or not _perfect_matching(e_nan, a_nan, exact):
+            return _NOT_NAN_KEYS
+        if not _match_all([[_compare(x, y, exact) is None and _compare(e[x], a[y], tol) is None
+                            for y in a_nan] for x in e_nan]):
+            return Difference(path, "values under the keys with NaN differ", e, a)
     for k in e:
-        if not _is_nan(k):
-            d = _compare(e[k], a[k], tol, f"{path}[{k!r}]")
+        if not _has_nan(k):
+            d = _compare(e[k], a[k], tol, f"{path}[{show(k)}]")
             if d:
                 return d
+    if any(isinstance(k, tuple) for k in e_nan):
+        return None
     e_vals, a_vals = [e[k] for k in e_nan], [a[k] for k in a_nan]
     if len(e_vals) == 1:
         return _compare(e_vals[0], a_vals[0], tol, f"{path}[nan]")
@@ -556,11 +583,15 @@ def _plain_real(v: Any) -> bool:
 
 def _perfect_matching(xs: list, ys: list, tol: Tolerance) -> bool:
     """Can every x be paired with a different y that it compares equal to? (Kuhn's algorithm)"""
-    ok = [[_compare(x, y, tol) is None for y in ys] for x in xs]
-    owner = [-1] * len(ys)  # owner[j] = index of the x paired with ys[j]
+    return _match_all([[_compare(x, y, tol) is None for y in ys] for x in xs])
+
+
+def _match_all(ok: list[list[bool]]) -> bool:
+    """ok[i][j]: may i be paired with j? True when every i can get a j of its own."""
+    owner = [-1] * len(ok)  # owner[j] = the i paired with j
 
     def place(i: int, seen: list) -> bool:
-        for j in range(len(ys)):
+        for j in range(len(ok)):
             if ok[i][j] and not seen[j]:
                 seen[j] = True
                 if owner[j] == -1 or place(owner[j], seen):
@@ -568,7 +599,7 @@ def _perfect_matching(xs: list, ys: list, tol: Tolerance) -> bool:
                     return True
         return False
 
-    return all(place(i, [False] * len(ys)) for i in range(len(xs)))
+    return all(place(i, [False] * len(ok)) for i in range(len(ok)))
 
 
 def _fieldwise_dataclass(x: Any) -> bool:
@@ -646,13 +677,18 @@ def _compare_numbers(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | 
 
 
 def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
+    with np.errstate(all="ignore"):  # inf - inf, overflow: the caller may have made them errors
+        return _compare_arrays_quietly(e, a, tol, path)
+
+
+def _compare_arrays_quietly(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
     if not (isinstance(e, np.ndarray) and isinstance(a, np.ndarray)):
         if tol.strict_types:
             return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
         try:
             e, a = np.asarray(e), np.asarray(a)
         except Exception as exc:  # noqa: BLE001
-            return Difference(path, f"cannot convert to array ({exc})", e, a)
+            return Difference(path, f"cannot convert to array ({message(exc)})", e, a)
     if e.shape != a.shape:
         return Difference(path, f"shape {e.shape} vs {a.shape}", e.shape, a.shape)
     if tol.strict_types and e.dtype != a.dtype:
@@ -667,6 +703,10 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
 
     if (e.dtype.kind in "mM") != (a.dtype.kind in "mM") and "O" not in (e.dtype.kind, a.dtype.kind):
         return Difference(path, f"dtype {e.dtype} vs {a.dtype}", e, a) if e.size else None  # a time, a number
+
+    if e.size and (e.dtype.kind == "b") != (a.dtype.kind == "b") and e.dtype.kind in "biufc" and a.dtype.kind in "biufc":
+        # like single values: a mask turned into 0s and 1s selects other elements as an index
+        return Difference(path, f"bool mismatch (dtype {e.dtype} vs {a.dtype})", e, a)
 
     numeric = e.dtype.kind in "biufc" and a.dtype.kind in "biufc"
     signed_zero = None

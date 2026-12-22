@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from ._text import message
 from .generate import Case, fingerprint
 
 FORMAT = "rustparity-calls"
@@ -73,7 +74,7 @@ class _Recorder:
             if not self._warned:
                 self._warned = True
                 warnings.warn(f"rustparity.record could not save a call of {self.function} to {self.path} "
-                              f"({type(exc).__name__}: {exc}); such calls are skipped", RuntimeWarning, stacklevel=3)
+                              f"({type(exc).__name__}: {message(exc)}); such calls are skipped", RuntimeWarning, stacklevel=3)
 
     def _append(self, blob: bytes) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -175,7 +176,7 @@ def load_calls(path: str | os.PathLike, *, limit: int | None = None, unique: boo
             except EOFError:
                 break
             except Exception as exc:  # noqa: BLE001 - e.g. the last record was cut off mid-write
-                warnings.warn(f"{path}: stopped at an unreadable record ({type(exc).__name__}: {exc}); "
+                warnings.warn(f"{path}: stopped at an unreadable record ({type(exc).__name__}: {message(exc)}); "
                               f"{len(cases)} calls loaded", RuntimeWarning, stacklevel=2)
                 break
             if not (isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], tuple)

@@ -185,13 +185,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.output:
         try:
             Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.output).write_text(rendered, encoding="utf-8")
+            Path(args.output).write_text(rendered, encoding="utf-8", errors="backslashreplace")
         except OSError as exc:
             print(f"error: cannot write the report to {args.output}: {exc}", file=sys.stderr)
             return 2
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:  # inside GitHub Actions: add a table to the job summary page
-        with open(summary, "a", encoding="utf-8") as fh:
+        with open(summary, "a", encoding="utf-8", errors="backslashreplace") as fh:
             fh.write(report.to_markdown() + "\n")
     return 0 if ok else 1
 

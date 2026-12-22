@@ -20,6 +20,7 @@ from typing import Any, Callable, Iterable, Mapping
 from ._errors import ExceptionRule, is_result
 from ._hypothesis import draw, is_strategy
 from ._stubs import require_stub
+from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .compare import Difference, Tolerance, _field_names, _short, compare
 from .generate import Case, GenConfig, GenerationError, Generator, _PROVIDED, _case_from_plan, _param_plan
@@ -52,7 +53,7 @@ class CallSequence:
 
 
 def _call_args(case: Case) -> str:
-    parts = [repr(a) for a in case.args] + [f"{k}={v!r}" for k, v in case.kwargs.items()]
+    parts = [show(a) for a in case.args] + [f"{k}={show(v)}" for k, v in case.kwargs.items()]
     return f"({', '.join(parts)})"
 
 
@@ -235,7 +236,7 @@ def check_class(
             except BaseException as exc:  # noqa: BLE001
                 if not is_result(exc):
                     raise
-                report.notes.append(f"benchmark skipped: a call raised {type(exc).__name__} during timing ({exc})")
+                report.notes.append(f"benchmark skipped: a call raised {type(exc).__name__} during timing ({message(exc)})")
     return report
 
 
@@ -281,7 +282,7 @@ class _Runner:
             try:
                 r_fn, i_fn = getattr(r_obj, step.name), getattr(i_obj, step.name)
             except AttributeError as exc:
-                return self._fail(seq, k, "compare_error", f"cannot call .{step.name}: {exc}"), True
+                return self._fail(seq, k, "compare_error", f"cannot call .{step.name}: {message(exc)}"), True
             rr = self._call(r_fn, step.case, r_obj)
             ii = self._call(i_fn, step.case, i_obj)
             r_self, i_self = rr[0] and rr[1] is r_obj, ii[0] and ii[1] is i_obj
@@ -341,7 +342,7 @@ class _Runner:
             try:
                 d = compare(r_val, i_val, self.tol, f"$.{name}")
             except Exception as exc:  # noqa: BLE001
-                return f"could not compare .{name}: {type(exc).__name__}: {exc}"
+                return f"could not compare .{name}: {type(exc).__name__}: {message(exc)}"
             if d is not None:
                 return d
         return None

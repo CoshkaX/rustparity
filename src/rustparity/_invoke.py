@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ._errors import UsageError
+from ._text import show
 
 DEFAULT_MAX_ITEMS = 100_000
 
@@ -35,7 +36,7 @@ class Iterated:
 
     def __repr__(self) -> str:
         more = ", ..." if self.truncated else ""
-        inner = repr(self.items)[1:-1]
+        inner = show(self.items)[1:-1]
         return f"<{self.source}: [{inner}{more}]>"
 
 

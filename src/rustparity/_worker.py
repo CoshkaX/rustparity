@@ -53,7 +53,11 @@ def _load_module(target):
         spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
         return module
     try:
         return importlib.import_module(target)
@@ -211,6 +215,13 @@ def _safe_repr(value):
         return "<unrepresentable %s: %s>" % (type(value).__name__, exc)
 
 
+def _text(exc):
+    try:
+        return str(exc)
+    except Exception as error:  # noqa: BLE001
+        return "<%s whose str() raises %s>" % (type(exc).__name__, type(error).__name__)
+
+
 def _dumps(value):
     """Pickled separately, so a value the other process cannot load spoils only itself."""
     try:
@@ -222,7 +233,7 @@ def _dumps(value):
 def _exception(exc):
     """The exception pickled (when it can be) and described (for when the other side can't load it)."""
     mro = [k.__name__ for k in type(exc).__mro__]
-    described = (type(exc).__module__, type(exc).__qualname__, _dumps(_snapshot(exc.args)), str(exc), mro)
+    described = (type(exc).__module__, type(exc).__qualname__, _dumps(_snapshot(exc.args)), _text(exc), mro)
     return _dumps(exc), described
 
 

@@ -20,9 +20,10 @@ from ._errors import ExceptionRule, is_result
 from .compare import Difference, Tolerance, compare
 from ._hypothesis import draw, is_strategy
 from ._stubs import require_stub
+from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .remote import is_remote
-from .generate import Case, GenConfig, GenerationError, cases_from_signature, fingerprint, show
+from .generate import Case, GenConfig, GenerationError, cases_from_signature, fingerprint
 from .shrink import shrink_case
 
 
@@ -311,7 +312,7 @@ def _verdict(ref: Callable, case: Case, r_res: tuple[bool, Any, tuple, dict], i_
         try:
             diff: Difference | None = compare(r_val, i_val, tol)
         except Exception as exc:  # noqa: BLE001 - a result rustparity cannot compare is a finding, not a crash
-            return Mismatch(case, "compare_error", f"could not compare the results: {type(exc).__name__}: {exc}"), False
+            return Mismatch(case, "compare_error", f"could not compare the results: {type(exc).__name__}: {message(exc)}"), False
         if diff:
             return Mismatch(case, "value", str(diff), group=_group_key(diff), shrink_key=_shape_key(diff)), True
         if mutation:
@@ -324,12 +325,12 @@ def _verdict(ref: Callable, case: Case, r_res: tuple[bool, Any, tuple, dict], i_
         same_class = exceptions.same_class(r_val, i_val)
         if exceptions.mode == "type" and not same_class:
             return Mismatch(case, "exception", f"ref raised {rt}, impl raised {it}"), False
-        if exceptions.mode == "message" and not (same_class and str(r_val) == str(i_val)):
-            return Mismatch(case, "exception", f"ref: {rt}({r_val}) / impl: {it}({i_val})"), False
+        if exceptions.mode == "message" and not (same_class and message(r_val) == message(i_val)):
+            return Mismatch(case, "exception", f"ref: {rt}({message(r_val)}) / impl: {it}({message(i_val)})"), False
         return None, False
     if r_ok:
-        return Mismatch(case, "raised_only_in_impl", f"{type(i_val).__name__}: {i_val}"), False
-    return Mismatch(case, "raised_only_in_ref", f"{type(r_val).__name__}: {r_val}"), False
+        return Mismatch(case, "raised_only_in_impl", f"{type(i_val).__name__}: {message(i_val)}"), False
+    return Mismatch(case, "raised_only_in_ref", f"{type(r_val).__name__}: {message(r_val)}"), False
 
 
 # For calls outside `check` (assert_same): it only starts an event loop if a result needs one.
@@ -446,7 +447,7 @@ def _mutation(ref: Callable, case: Case, ref_after: tuple[tuple, dict], impl_aft
 
 def _name(fn: Callable) -> str:
     mod = getattr(fn, "__module__", None) or ""
-    qual = getattr(fn, "__qualname__", None) or getattr(fn, "__name__", None) or repr(fn)
+    qual = getattr(fn, "__qualname__", None) or getattr(fn, "__name__", None) or show(fn)
     parts = mod.split(".")
     if len(parts) >= 2 and parts[-1] == parts[-2]:  # PyO3 reports e.g. "pkg.pkg"
         parts = parts[:-1]
@@ -657,7 +658,7 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
             if not is_result(exc):
                 raise
             report.notes.append(f"benchmark skipped: a call raised {type(exc).__name__} during timing "
-                                f"({exc}); the function may not be deterministic")
+                                f"({message(exc)}); the function may not be deterministic")
         else:
             report.ref_seconds, report.impl_seconds, report.n_timed = ref_s, impl_s, len(ok_cases)
 
@@ -751,13 +752,13 @@ def _thread_check(impl: Callable, cases: list[Case], threads: int, tol: Toleranc
             except BaseException as exc:  # noqa: BLE001 - Rust panics are BaseExceptions
                 if not is_result(exc):
                     raise
-                failures[k].append((case, f"raised {type(exc).__name__}: {exc} when called from {threads} "
+                failures[k].append((case, f"raised {type(exc).__name__}: {message(exc)} when called from {threads} "
                                           f"threads at once (it returned normally when called alone)"))
                 continue
             try:
                 diff = compare(want, got, tol)
             except Exception as exc:  # noqa: BLE001
-                diff = f"could not compare the results: {type(exc).__name__}: {exc}"
+                diff = f"could not compare the results: {type(exc).__name__}: {message(exc)}"
             if diff:
                 failures[k].append((case, f"result changed when called from {threads} threads at once: {diff}"))
         finished[k] = True
@@ -800,6 +801,8 @@ def _write_log(report: Report, folder: Path, settings: dict) -> Path:
             "python": platform.python_version(), "platform": platform.platform(),
             "settings": settings, **report.to_dict()}
     text = json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n"
+    if any("\ud800" <= ch <= "\udfff" for ch in text):  # lone surrogates can't be written as UTF-8
+        text = json.dumps(data, indent=2, default=str) + "\n"
     for i in range(1, 1000):
         path = folder / (f"{stem}.json" if i == 1 else f"{stem}_{i}.json")
         try:

@@ -36,7 +36,7 @@ def test_strict_types_tells_wrappers_from_what_they_hold():
 
 
 def test_strict_types_reaches_set_elements_and_dict_keys():
-    for a, b in (({1}, {1.0}), ({1}, {True}), ({1: "x"}, {1.0: "x"}), (frozenset({(1, 2)}), frozenset({(1, 2.0)}))):
+    for a, b in (({1}, {1.0}), ({1: "x"}, {1.0: "x"}), (frozenset({(1, 2)}), frozenset({(1, 2.0)}))):
         assert compare(a, b) is None and compare(a, b, STRICT) is not None
         assert compare(a, a.copy(), STRICT) is None
 

@@ -21,6 +21,7 @@ from xml.sax.saxutils import escape
 
 from ._errors import is_result
 from ._stubs import require_stub
+from ._text import message
 from ._invoke import Invoker, wants_async
 from .compare import Tolerance, compare
 from .generate import Case, GenConfig, GenerationError, case_for_size
@@ -319,19 +320,19 @@ def _measure(report: ScalingReport, ref: Callable, impl: Callable, sizes: list[i
         except BaseException as exc:  # noqa: BLE001 - Rust panics are BaseExceptions
             if not is_result(exc):
                 raise
-            point.error = f"ref raised {type(exc).__name__}: {exc}"
+            point.error = f"ref raised {type(exc).__name__}: {message(exc)}"
             continue
         try:
             i_val = invoker(impl, i_in[0], i_in[1])
         except BaseException as exc:  # noqa: BLE001
             if not is_result(exc):
                 raise
-            point.error = f"impl raised {type(exc).__name__}: {exc}"
+            point.error = f"impl raised {type(exc).__name__}: {message(exc)}"
             continue
         try:
             diff = compare(r_val, i_val, tol)
         except Exception as exc:  # noqa: BLE001
-            point.mismatch = f"could not compare the results: {type(exc).__name__}: {exc}"
+            point.mismatch = f"could not compare the results: {type(exc).__name__}: {message(exc)}"
         else:
             if diff is not None:
                 point.mismatch = str(diff)
@@ -348,7 +349,7 @@ def _measure(report: ScalingReport, ref: Callable, impl: Callable, sizes: list[i
             if not is_result(exc):
                 raise
             point.ref_seconds = point.impl_seconds = None
-            point.error = (f"raised {type(exc).__name__} while timing ({exc}); functions must not mutate "
+            point.error = (f"raised {type(exc).__name__} while timing ({message(exc)}); functions must not mutate "
                            "their inputs, because scale() reuses them across timing loops")
 
 

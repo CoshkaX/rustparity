@@ -40,6 +40,7 @@ from typing import Any
 
 from ._errors import UsageError
 from ._invoke import DEFAULT_MAX_ITEMS, Iterated
+from ._text import message
 
 _PROTOCOL = 4
 
@@ -87,7 +88,7 @@ class _Worker:
             data = pickle.dumps(message, protocol=_PROTOCOL)
         except Exception as exc:  # noqa: BLE001 - e.g. a lambda among the arguments
             raise UsageError(f"cannot send the arguments to the other Python process: they must be "
-                             f"picklable ({type(exc).__name__}: {exc})") from None
+                             f"picklable ({type(exc).__name__}: {message(exc)})") from None
         self.proc.stdin.write(struct.pack(">Q", len(data)) + data)
         self.proc.stdin.flush()
 
@@ -239,7 +240,7 @@ def _loads(data: bytes | None, what: str) -> Any:
         return _rebuild(pickle.loads(data))
     except Exception as exc:  # noqa: BLE001
         raise RemoteError(f"cannot load the {what} from the other Python process: "
-                          f"{type(exc).__name__}: {exc}") from None
+                          f"{type(exc).__name__}: {message(exc)}") from None
 
 
 def _exception(pickled: bytes | None, described: tuple) -> BaseException:

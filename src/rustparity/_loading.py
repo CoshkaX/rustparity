@@ -43,7 +43,11 @@ def load_module(target: str | types.ModuleType) -> types.ModuleType:
         module = importlib.util.module_from_spec(spec)
         sys.modules[path.stem] = module
         _LOADED_FROM_FILES.add(path.stem)
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(path.stem, None)  # as the import system does: no half-loaded module stays
+            raise
         return module
     return _import(target)
 
