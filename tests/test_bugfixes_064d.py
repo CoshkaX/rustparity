@@ -2,6 +2,7 @@
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -38,7 +39,7 @@ def test_values_that_cannot_be_shown_do_not_cost_the_report(ref, impl, tmp_path)
     limit = getattr(sys, "get_int_max_str_digits", lambda: None)()
     r = check(ref, impl, [1], bench=False, log_dir=tmp_path)
     assert not r.ok and len(str(r)) < 6000 and r.to_markdown() and json.loads(r.to_json())
-    assert json.loads(open(r.log_path, encoding="utf-8").read())["mismatches"] == 1
+    assert json.loads(Path(r.log_path).read_text(encoding="utf-8"))["mismatches"] == 1
     assert getattr(sys, "get_int_max_str_digits", lambda: None)() == limit
 
 
@@ -144,6 +145,10 @@ def test_arrow():
     assert compare(pa.table({"a": [1, None]}), pa.table({"a": [1, None]})) is None
     assert compare(pa.table({"a": [1, None]}), pa.table({"a": [1, 2]})).path == "$['a'][1]"
     assert compare(pa.scalar(1), pa.scalar(2)) is not None
+    small, big = pa.array([1], pa.int32()), pa.array([1], pa.int64())
+    assert compare(small, big) is None and compare(small, big, STRICT) is not None
+    assert compare(pa.table({"a": small}), pa.table({"a": big}), STRICT) is not None
+    assert compare(pa.table({"a": small}), pa.table({"a": small}), STRICT) is None
 
 
 def test_recording_a_call_whose_error_has_no_text(tmp_path):
@@ -158,3 +163,14 @@ def test_recording_a_call_whose_error_has_no_text(tmp_path):
         assert f(Unpicklable()) == 1
     f(3)
     assert load_calls(tmp_path / "r.calls") == [Case((3,))]
+
+
+def test_enum_arguments_survive_a_call_in_the_other_process(tmp_path, monkeypatch):
+    # writing the changed list back also "wrote back" the enum member, which emptied it
+    (tmp_path / "rp064_enum.py").write_text(
+        "import enum\nclass C(enum.Enum):\n    A = 1\ndef f(xs: list[int], c: C):\n    xs.sort()\n    return c\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import rp064_enum
+    assert check(in_python(sys.executable, "rp064_enum:f"), rp064_enum.f, n=20, bench=False).ok
+    assert rp064_enum.C.A.value == 1 and rp064_enum.C.A.name == "A"

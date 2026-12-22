@@ -269,6 +269,8 @@ def _write_back(arg: Any, new: Any) -> None:
         import numpy as np
     except ImportError:
         np = None
+    if new is arg:
+        return  # an Enum member and other objects of which there is only one
     if isinstance(arg, list) and isinstance(new, list):
         arg[:] = new
     elif isinstance(arg, bytearray) and isinstance(new, (bytes, bytearray)):

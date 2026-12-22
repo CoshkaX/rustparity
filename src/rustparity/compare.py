@@ -149,6 +149,13 @@ _GUARDING = 0  # > 0 while some thread compares with the container cycle check o
 _GUARD_LOCK = threading.Lock()
 
 
+def _arrow_type(x: Any) -> Any:
+    """The type of an Arrow array or scalar, or the schema of a table; None for other values."""
+    if type(x).__module__.split(".")[0] != "pyarrow":
+        return None
+    return getattr(x, "schema", None) or getattr(x, "type", None)
+
+
 def _unwrap(x: Any) -> Any:
     """Containers of the standard library that hold a dict or list -> that dict or list, so their
     items are compared with the tolerances; with their own ``==`` they are not."""
@@ -176,6 +183,8 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
         e, a = _unwrap(normalize(expected)), _unwrap(normalize(actual))
         if type(e) is type(a) and type(e).__name__ in ("NAType", "NaTType"):  # pandas' missing values
             return None if tol.equal_nan else Difference(path, "missing value (equal_nan=False)", e, a)
+        if tol.strict_types and _arrow_type(expected) != _arrow_type(actual):
+            return Difference(path, f"type {_arrow_type(expected)} vs {_arrow_type(actual)}", expected, actual)
         if (tol.strict_types and type(expected) is not type(actual)
                 and (_unwrap(expected) is not expected or _unwrap(actual) is not actual)):
             return Difference(path, f"type {type(expected).__name__} vs {type(actual).__name__}", expected, actual)

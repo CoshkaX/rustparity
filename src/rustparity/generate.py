@@ -14,6 +14,7 @@ import datetime as dt
 import decimal
 import enum
 import fractions
+import hashlib
 import inspect
 import io
 import ipaddress
@@ -96,7 +97,7 @@ def fingerprint(value: Any) -> Any:
     module = type(value).__module__.split(".")[0]
     if module in ("numpy", "pandas", "polars", "torch", "jax", "jaxlib", "cupy") or hasattr(value, "__dict__"):
         try:
-            return (type(value).__name__, pickle.dumps(value))
+            return (type(value).__name__, hashlib.blake2b(pickle.dumps(value)).digest())  # not kept: it can be big
         except Exception:  # noqa: BLE001 - not picklable: repr has to do
             pass
     return show(value)
@@ -378,9 +379,8 @@ class Generator:
 
     def _typeddict(self, cls: Any) -> dict:
         """Required keys always, each optional one half of the time."""
-        optional = sorted(cls.__optional_keys__)
-        left_out = {k for k in optional if self.rng.random() < 0.5}
-        return self._fields(cls, "TypedDict", [k for k in cls.__annotations__ if k not in left_out])
+        optional = [k for k in sorted(cls.__optional_keys__) if self.rng.random() < 0.5]
+        return self._fields(cls, "TypedDict", sorted(cls.__required_keys__) + optional)
 
     def _enum(self, cls: Any) -> Any:
         """A member; for a Flag, any combination of members, the empty one included."""

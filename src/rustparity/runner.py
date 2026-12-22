@@ -586,8 +586,9 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
                 report.n_both_raised += 1
             continue
         report.n_mismatches += 1
-        first_time = (fingerprint(case), mismatch.kind) not in seen  # the same input twice is not "another input"
-        seen.add((fingerprint(case), mismatch.kind))
+        this = (fingerprint(case), mismatch.kind)
+        first_time = this not in seen  # the same input twice is not "another input"
+        seen.add(this)
         # an entry that is already listed covers it: same kind of value difference, or the same
         # exceptions ("ref raised X, impl raised Y") again. Counted there, even once the list is full.
         owner = None

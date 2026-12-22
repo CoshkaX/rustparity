@@ -23,7 +23,7 @@ from ._stubs import require_stub
 from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .compare import Difference, Tolerance, _field_names, _short, compare
-from .generate import Case, GenConfig, GenerationError, Generator, _PROVIDED, _case_from_plan, _param_plan
+from .generate import Case, GenConfig, GenerationError, Generator, _PROVIDED, _case_from_plan, _param_plan, fingerprint
 from .runner import Mismatch, Report, _copy_inputs, _name, _to_case, _verdict
 from .shrink import shrink_case
 
@@ -395,13 +395,13 @@ def _run_all(runner: _Runner, sequences: list[CallSequence], report: Report, max
         if shrink and budget > 0:
             budget -= 1
             small = _shrink(runner, m)
-            if small is not None and repr(small.case) != repr(m.case):
+            if small is not None and fingerprint(small.case) != fingerprint(m.case):
                 small.original = m.case
                 m = small
             # different failures often shrink to the same one: list it once
             small_key = (m.kind, m.group or _without_numbers(m.detail))
             twin = shown.get(small_key) or next(
-                (x for x in report.mismatches if repr(x.case) == repr(m.case) and x.kind == m.kind), None)
+                (x for x in report.mismatches if fingerprint(x.case) == fingerprint(m.case) and x.kind == m.kind), None)
             if twin is not None:
                 twin.similar += 1
                 shown[key] = twin
@@ -459,9 +459,9 @@ def _shrink(runner: _Runner, failure: Mismatch, budget: int = 400) -> Mismatch |
             return False
 
         small = shrink_case(steps[j].case, still_fails, max_steps=max(0, (budget - calls[0]) // 2))
-        if repr(small) != repr(steps[j].case):
+        if fingerprint(small) != fingerprint(steps[j].case):
             for m in reversed(found):  # the last accepted trial is the one with `small`
-                if repr(m.case.steps[j].case) == repr(small):
+                if fingerprint(m.case.steps[j].case) == fingerprint(small):
                     best = m
                     break
         j += 1
