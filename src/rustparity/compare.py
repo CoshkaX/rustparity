@@ -148,14 +148,19 @@ def _unwrap(x: Any) -> Any:
     return x
 
 
+# the most common results, which normalize() and _unwrap() leave alone
+_PLAIN = frozenset({int, float, str, bytes, bool, type(None), list, tuple, dict, set, frozenset})
 _DICT_VALUES, _DICT_ITEMS = type({}.values()), type({}.items())
 
 
 def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held: bool = False) -> Difference | None:
-    if np is not None and isinstance(expected, _NP_TIMES) and isinstance(actual, _NP_TIMES):
-        # .item() gives an int for nanoseconds and a datetime for microseconds
-        expected, actual = np.asarray(expected), np.asarray(actual)
-    e, a = _unwrap(normalize(expected)), _unwrap(normalize(actual))
+    if type(expected) in _PLAIN and type(actual) in _PLAIN:
+        e, a = expected, actual
+    else:
+        if isinstance(expected, _NP_TIMES) and isinstance(actual, _NP_TIMES):
+            # .item() gives an int for nanoseconds and a datetime for microseconds
+            expected, actual = np.asarray(expected), np.asarray(actual)
+        e, a = _unwrap(normalize(expected)), _unwrap(normalize(actual))
     if tol.strict_types and (e is not expected or a is not actual) and _unwrap(expected) is not expected \
             and type(expected) is not type(actual):
         return Difference(path, f"type {type(expected).__name__} vs {type(actual).__name__}", expected, actual)
@@ -659,6 +664,9 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
             if d:
                 return d
         return None
+
+    if (e.dtype.kind in "mM") != (a.dtype.kind in "mM") and "O" not in (e.dtype.kind, a.dtype.kind):
+        return Difference(path, f"dtype {e.dtype} vs {a.dtype}", e, a) if e.size else None  # a time, a number
 
     numeric = e.dtype.kind in "biufc" and a.dtype.kind in "biufc"
     signed_zero = None

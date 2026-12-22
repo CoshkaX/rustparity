@@ -294,6 +294,8 @@ def scale(
     _check_counts(repeat=repeat)
     require_stub(stub)
     report = ScalingReport(_name(ref), _name(impl), noise=noise)
+    from .runner import _check_callable  # local import avoids a cycle
+    _check_callable(ref, impl)
     with Invoker(wants_async(ref, impl)) as invoker:
         _measure(report, ref, impl, sizes, make_input, seed, cfg, stub, tol, min_time, repeat, invoker)
     return report

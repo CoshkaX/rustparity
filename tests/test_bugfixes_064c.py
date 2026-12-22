@@ -58,6 +58,8 @@ def test_things_that_are_not_functions_are_rejected():
         check(3, abs, [1])
     with pytest.raises(TypeError, match="impl must be a function"):
         assert_same(abs, None, 1)
+    with pytest.raises(TypeError, match="impl must be a function"):
+        rustparity.scale(abs, 4, [1], make_input=lambda n: n)
 
 
 def test_different_arrays_are_different_inputs(tmp_path):
