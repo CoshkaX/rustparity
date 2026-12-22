@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.6.4 B
+A "B" release is a big update within the same series. The package version on PyPI is 0.6.4.
+
+Two results may change: a numpy mask against an array of 0s and 1s now differs, and `scale` raises `GenerationError` instead of `ValueError` when a dict key type has too few values.
+
 - **Many more types are generated.** `Enum` / `IntEnum` / `Flag`, `NamedTuple`, `TypedDict`, `NewType`, `type X = ...`, constrained or bound type variables (`AnyStr`: the same type for every parameter of a case), `UUID`, `pathlib` paths, `ipaddress` types, `deque`, `Counter`, `OrderedDict`, `defaultdict`, `range`, `slice`, and `BytesIO` / `StringIO` (also for `BinaryIO`, `TextIO` and `IO[...]`). Functions with such parameters used to be skipped with "no generator for type hint". A generated `Path` is always below a folder that does not exist, so a function that writes or deletes files cannot touch real ones.
 - **`exception_map=`** for `check`, `scan`, `check_class`, `assert_same` and `parity_test(s)` (CLI: `--exception-map IMPL=REF`, repeatable): exception classes of the implementation that stand for differently named ones of the reference, such as `{"TomlParsingError": "TOMLDecodeError"}` (#10).
 - **`scale` grows sets**: `set[T]` and `frozenset[T]` get exactly `n` distinct elements, or a `GenerationError` when the type has fewer values (`set[bool]`). `deque[T]`, `bytearray` and plain `tuple` are sized too (#11).
