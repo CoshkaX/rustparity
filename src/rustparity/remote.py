@@ -19,14 +19,22 @@ from __future__ import annotations
 
 import atexit
 import builtins
+import collections
+import datetime
+import decimal
+import fractions
 import inspect
+import io
+import ipaddress
 import os
+import pathlib
 import pickle
 import struct
 import subprocess
 import threading
 import types
 import typing
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -270,29 +278,63 @@ def _write_back(arg: Any, new: Any) -> None:
     elif isinstance(arg, set) and isinstance(new, set):
         arg.clear()
         arg.update(new)
+    elif isinstance(arg, collections.deque) and isinstance(new, collections.deque):
+        arg.clear()
+        arg.extend(new)
+    elif type(arg) in (io.BytesIO, io.StringIO) and type(new).__name__ == type(arg).__name__:
+        # a closed stream can't be pickled, so it comes back as a stand-in that says closed=True
+        _write_back_stream(arg, new)
+    elif isinstance(arg, tuple) and isinstance(new, tuple) and len(arg) == len(new):
+        for old_item, new_item in zip(arg, new):  # the tuple can't change, a list in it can
+            _write_back(old_item, new_item)
     elif np is not None and isinstance(arg, np.ndarray) and isinstance(new, np.ndarray) and arg.shape == new.shape:
         arg[...] = new
     elif hasattr(arg, "__dict__") and hasattr(new, "__dict__") and type(arg).__name__ == type(new).__name__:
         arg.__dict__.clear()
         arg.__dict__.update(new.__dict__)
+    elif type(arg) is type(new):  # __slots__
+        for klass in type(arg).__mro__:
+            slots = vars(klass).get("__slots__", ())
+            for name in [slots] if isinstance(slots, str) else slots:
+                if name not in ("__dict__", "__weakref__") and hasattr(new, name):
+                    try:
+                        object.__setattr__(arg, name, getattr(new, name))
+                    except (AttributeError, TypeError):
+                        pass
+
+
+def _write_back_stream(arg: Any, new: Any) -> None:
+    if arg.closed:
+        return
+    if getattr(new, "closed", False):
+        arg.close()
+        return
+    if type(new) is not type(arg):
+        return
+    arg.seek(0)
+    arg.truncate()
+    arg.write(new.getvalue())
+    arg.seek(new.tell())
 
 
 # ---- stand-ins -------------------------------------------------------------------------------
 
 def _signature_from(desc: list | None) -> inspect.Signature | None:
-    """A signature from the other process's description; annotations that name only builtins and
-    typing constructs are evaluated here (so inputs can be generated), others are left out."""
+    """A signature from the other process's description; annotations that name only builtins, typing
+    constructs and the standard library types inputs are generated for are evaluated here, others
+    are left out."""
     if desc is None:
         return None
     names = {**vars(typing), **{k: getattr(builtins, k) for k in (
         "int", "float", "str", "bytes", "bool", "list", "dict", "tuple", "set", "frozenset",
-        "complex", "bytearray", "type", "object")}, "None": None}
+        "complex", "bytearray", "type", "object", "range", "slice")}, "None": None,
+             **{m.__name__: m for m in (collections, datetime, decimal, fractions, io, ipaddress, pathlib, uuid)}}
     params = []
     for name, kind, has_default, default_repr, ann in desc:
         annotation = inspect.Parameter.empty
         if ann:
             try:
-                annotation = eval(ann.replace("typing.", ""), {"__builtins__": {}}, names)  # noqa: S307
+                annotation = eval(ann.replace("typing.", "").replace("pathlib._local.", "pathlib."), {"__builtins__": {}}, names)  # noqa: S307
             except Exception:  # noqa: BLE001
                 annotation = inspect.Parameter.empty
         default = _Default(default_repr) if has_default else inspect.Parameter.empty

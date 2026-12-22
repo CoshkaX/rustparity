@@ -122,7 +122,7 @@ def test_sized_generator_types():
     a = g.sized(np.ndarray, 50)
     assert a.shape == (50,) and np.isfinite(a).all()
     assert len(g.sized(List[List[int]], 3)) == 3  # nested lists keep small random sizes
-    with pytest.raises(ValueError, match="distinct keys"):
+    with pytest.raises(GenerationError, match="distinct keys"):
         g.sized(Dict[bool, int], 10)
 
 

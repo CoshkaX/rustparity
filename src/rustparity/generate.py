@@ -7,17 +7,24 @@ are where ports usually diverge.
 
 from __future__ import annotations
 
+import collections
 import collections.abc
+import dataclasses
 import datetime as dt
 import decimal
+import enum
 import fractions
 import inspect
+import io
+import ipaddress
 import math
+import pathlib
 import random
 import sys
 import types
 import typing
-from dataclasses import dataclass, field, fields, is_dataclass
+import uuid
+from dataclasses import InitVar, dataclass, field, fields, is_dataclass
 from typing import Any, Callable, Iterator
 
 from ._stubs import _MISSING  # a parameter without a type hint
@@ -33,12 +40,34 @@ _ABSTRACT = {  # abstract types common in stubs -> the concrete type generated f
     collections.abc.Iterable: list, collections.abc.Collection: list,
     collections.abc.Mapping: dict, collections.abc.MutableMapping: dict,
     collections.abc.Set: set, collections.abc.MutableSet: set,
+    collections.abc.Container: list, collections.abc.Reversible: list,
+    typing.BinaryIO: io.BytesIO, typing.TextIO: io.StringIO,
 }
+if sys.version_info >= (3, 11):
+    _ABSTRACT[typing.LiteralString] = str
+if sys.version_info >= (3, 12):
+    _ABSTRACT[collections.abc.Buffer] = bytes
+
+
+_NEW_TYPE = type(typing.NewType("_probe", int))
+_ALIAS_TYPE = getattr(typing, "TypeAliasType", None)  # `type X = ...`, Python 3.12+
 
 
 def _concrete(hint: Any) -> Any:
-    """``Sequence[int]`` -> ``list[int]``, ``Mapping[str, int]`` -> ``dict[str, int]``, ..."""
+    """``Sequence[int]`` -> ``list[int]``, ``Mapping[str, int]`` -> ``dict[str, int]``, ...
+    Names for another type (``NewType``, ``type X = ...``, ``Annotated``) -> that type."""
+    for _ in range(100):  # a NewType of a NewType, ...
+        if typing.get_origin(hint) is typing.Annotated:
+            hint = typing.get_args(hint)[0]
+        elif isinstance(hint, _NEW_TYPE) and hasattr(hint, "__supertype__"):
+            hint = hint.__supertype__
+        elif _ALIAS_TYPE is not None and isinstance(hint, _ALIAS_TYPE):
+            hint = hint.__value__
+        else:
+            break
     origin = typing.get_origin(hint) or hint
+    if origin is typing.IO:
+        return io.StringIO if typing.get_args(hint) == (str,) else io.BytesIO
     try:
         target = _ABSTRACT.get(origin)
     except TypeError:  # unhashable hint
@@ -53,6 +82,16 @@ class GenerationError(TypeError):
     """Inputs cannot be generated automatically (missing or unsupported type hints). Pass ``inputs=``."""
 
 
+def show(value: Any) -> str:
+    """repr(value), but for BytesIO and StringIO their contents and position, not their address."""
+    if type(value) in (io.BytesIO, io.StringIO):
+        if value.closed:
+            return f"<closed {type(value).__name__}>"
+        at = f" at {value.tell()}" if value.tell() else ""
+        return f"{type(value).__name__}({value.getvalue()!r}){at}"
+    return repr(value)
+
+
 @dataclass
 class Case:
     """One call: ``fn(*args, **kwargs)``."""
@@ -61,7 +100,7 @@ class Case:
     kwargs: dict = field(default_factory=dict)
 
     def __repr__(self) -> str:
-        parts = [repr(a) for a in self.args] + [f"{k}={v!r}" for k, v in self.kwargs.items()]
+        parts = [show(a) for a in self.args] + [f"{k}={show(v)}" for k, v in self.kwargs.items()]
         if len(parts) == 1 and self.args:
             return f"({parts[0]},)"  # like a 1-tuple, so ([1],) is not read as a list
         return f"({', '.join(parts)})"
@@ -97,12 +136,47 @@ class Generator:
     def __init__(self, seed: int = 0, config: GenConfig | None = None):
         self.rng = random.Random(seed)
         self.cfg = config or GenConfig()
-        self._dataclass_depth = 0
+        self._building: list[type] = []  # classes whose fields are being generated, outermost first
+        self._typevars: dict[Any, Any] = {}  # the type each TypeVar stands for in the current case
+
+    def new_case(self) -> None:
+        """Forget the types chosen for TypeVars: ``f(a: AnyStr, b: AnyStr)`` gets two values of
+        the same type within a case, but not the same type in every case."""
+        self._typevars.clear()
+
+    def _nesting(self) -> int:
+        """How many times the innermost class being built occurs in itself (1 = not nested)."""
+        return self._building.count(self._building[-1]) if self._building else 0
+
+    def _length(self) -> int:
+        """A random container length. Inside a class that contains itself (a tree node with a
+        list of nodes) it shrinks with every level, or the value would grow without end."""
+        most = self.cfg.max_len >> 2 * max(0, self._nesting() - 1)
+        return 0 if self._edge() else self.rng.randint(0, most)
 
     def _edge(self) -> bool:
         return self.rng.random() < self.cfg.edge_prob
 
     def value(self, hint: Any) -> Any:
+        """A random value of the type; GenerationError when there is no generator for it."""
+        if _ALIAS_TYPE is not None and isinstance(hint, _ALIAS_TYPE):
+            self._building.append(hint)  # `type Json = int | list[Json]` contains itself, like a class
+            try:
+                if self._nesting() > _MAX_DATACLASS_DEPTH:
+                    raise GenerationError(f"type {hint} contains itself without end; pass explicit inputs")
+                return self.value(hint.__value__)
+            finally:
+                self._building.pop()
+        try:
+            return self._value(hint)
+        except GenerationError:
+            raise
+        except TypeError as exc:
+            if "unhashable" in str(exc):  # set[list[int]], dict[list[int], str]
+                raise GenerationError(f"cannot generate {_type_name(hint)}: {exc}; pass explicit inputs") from None
+            raise
+
+    def _value(self, hint: Any) -> Any:
         r, cfg = self.rng, self.cfg
         hint = _concrete(hint)
         origin, args = typing.get_origin(hint), typing.get_args(hint)
@@ -133,10 +207,10 @@ class Generator:
                     return r.choice(pool)
             return r.uniform(*cfg.float_range)
         if hint is str:
-            n = 0 if self._edge() else r.randint(0, cfg.max_len)
+            n = self._length()
             return "".join(r.choice(_ALPHABET) for _ in range(n))
         if hint is bytes:
-            n = 0 if self._edge() else r.randint(0, cfg.max_len)
+            n = self._length()
             return bytes(r.randrange(256) for _ in range(n))
         if hint is bytearray:
             return bytearray(self.value(bytes))
@@ -157,24 +231,39 @@ class Generator:
             return self._datetime(hint)
         if origin in (list, typing.List) or hint is list:
             inner = args[0] if args else int
-            n = 0 if self._edge() else r.randint(0, cfg.max_len)
+            n = self._length()
             return [self.value(inner) for _ in range(n)]
         if (collection := origin or hint) in (set, frozenset):
             inner = args[0] if args else int
-            n = 0 if self._edge() else r.randint(0, cfg.max_len)
+            n = self._length()
             return collection(self.value(inner) for _ in range(n))
         if hint is tuple:
-            return tuple(self.value(int) for _ in range(0 if self._edge() else r.randint(0, cfg.max_len)))
+            return tuple(self.value(int) for _ in range(self._length()))
         if origin in (tuple, typing.Tuple):
             if len(args) == 2 and args[1] is Ellipsis:
+                if self._nesting() > 1:
+                    return tuple(self.value(args[0]) for _ in range(self._length()))
                 return tuple(self.value(args[0]) for _ in range(r.randint(0, cfg.max_len)))
             return tuple(self.value(a) for a in args)
         if origin in (dict, typing.Dict) or hint is dict:
             k, v = args if args else (str, int)
-            n = 0 if self._edge() else r.randint(0, cfg.max_len)
+            n = self._length()
             return {self.value(k): self.value(v) for _ in range(n)}
         if isinstance(hint, type) and is_dataclass(hint):
             return self._dataclass(hint)
+        if isinstance(hint, typing.TypeVar):
+            return self._typevar(hint)
+        if _is_typeddict(hint):
+            return self._typeddict(hint)
+        if isinstance(hint, type) and origin is None:
+            if issubclass(hint, enum.Enum):
+                return self._enum(hint)
+            if issubclass(hint, tuple) and hasattr(hint, "_fields"):
+                return self._namedtuple(hint)
+            if hint in _STDLIB:
+                return _STDLIB[hint](self)
+        if (kind := origin or hint) in _COLLECTIONS:
+            return self._collection(kind, args, self._length())
         if np is not None and _is_ndarray(hint, origin):
             return self._array(_find_np_scalar(args), ndim=_find_ndim(args), dims=_find_dims(args))
         if np is not None and isinstance(hint, type) and issubclass(hint, np.generic):
@@ -185,7 +274,11 @@ class Generator:
         """A value of one member of a Union, chosen among the members that can be generated
         (``bytes | memoryview`` gives bytes: memoryviews cannot be deep-copied)."""
         first = self.rng.choice(args)  # one draw, as before, so seeds give the same cases as in 0.5
-        for option in [first, *(a for a in args if a is not first)]:
+        options = [first, *(a for a in args if a is not first)]
+        if self._nesting() > 3:
+            # deep inside a class that contains itself (`left: Node | None`): end it here
+            options.sort(key=_has_fields)
+        for option in options:
             try:
                 return self.value(option)
             except GenerationError:
@@ -235,21 +328,88 @@ class Generator:
             return scalar(v)
         raise GenerationError(f"no generator for numpy scalar type {scalar.__name__}; pass explicit inputs")
 
-    def _dataclass(self, cls: type) -> Any:
-        if self._dataclass_depth >= _MAX_DATACLASS_DEPTH:
+    def _fields(self, cls: type, what: str, names: Any) -> dict[str, Any]:
+        """A value for each named field of a dataclass, NamedTuple or TypedDict."""
+        if len(self._building) >= _MAX_DATACLASS_DEPTH:
             raise GenerationError(
-                f"{cls.__name__}: dataclasses nested more than {_MAX_DATACLASS_DEPTH} levels deep "
-                "(does a field always contain the same dataclass?); pass explicit inputs")
+                f"{cls.__name__}: {what} nested more than {_MAX_DATACLASS_DEPTH} levels deep "
+                f"(does a field always contain the same {what}?); pass explicit inputs")
         try:
-            field_hints = typing.get_type_hints(cls)
+            hints = typing.get_type_hints(cls)
         except Exception as exc:  # unresolvable forward reference, bad annotation, ...
-            raise GenerationError(f"cannot resolve the type hints of dataclass {cls.__name__}: {exc}") from exc
-        self._dataclass_depth += 1
+            raise GenerationError(f"cannot resolve the type hints of {what} {cls.__name__}: {exc}") from exc
+        untyped = [n for n in names if n not in hints]
+        if untyped:
+            raise GenerationError(f"{cls.__name__}: fields without type hints: {untyped}; pass explicit inputs")
+        self._building.append(cls)
         try:
-            values = {f.name: self.value(field_hints[f.name]) for f in fields(cls) if f.init}
+            return {n: self.value(h.type if isinstance(h := hints[n], InitVar) else h) for n in names}
         finally:
-            self._dataclass_depth -= 1
-        return cls(**values)
+            self._building.pop()
+
+    def _build(self, cls: Any, what: str, names: Any) -> Any:
+        """An object of a class from random fields, drawn again when the class rejects them."""
+        for _ in range(100):
+            values = self._fields(cls, what, names)
+            try:
+                return cls(**values)
+            except Exception as exc:  # noqa: BLE001 - __post_init__ checks its fields
+                error = exc
+        raise GenerationError(f"{cls.__name__} rejected 100 random sets of fields (the last with "
+                              f"{type(error).__name__}: {error}); pass explicit inputs") from error
+
+    def _dataclass(self, cls: type) -> Any:
+        init_vars = [n for n, f in cls.__dataclass_fields__.items()  # type: ignore[attr-defined]
+                     if f._field_type is dataclasses._FIELD_INITVAR and f.init]  # type: ignore[attr-defined]
+        return self._build(cls, "dataclass", [f.name for f in fields(cls) if f.init] + init_vars)
+
+    def _namedtuple(self, cls: Any) -> Any:
+        return self._build(cls, "NamedTuple", cls._fields)
+
+    def _typeddict(self, cls: Any) -> dict:
+        """Required keys always, each optional one half of the time."""
+        optional = sorted(cls.__optional_keys__)
+        left_out = {k for k in optional if self.rng.random() < 0.5}
+        return self._fields(cls, "TypedDict", [k for k in cls.__annotations__ if k not in left_out])
+
+    def _enum(self, cls: Any) -> Any:
+        """A member; for a Flag, any combination of members, the empty one included."""
+        members = list(cls)
+        if not members:
+            raise GenerationError(f"{cls.__name__} has no members; pass explicit inputs")
+        if not issubclass(cls, enum.Flag):
+            return self.rng.choice(members)
+        value = cls(0)
+        if not self._edge():
+            for m in self.rng.sample(members, self.rng.randint(1, len(members))):
+                value |= m
+        return value
+
+    def _typevar(self, var: Any) -> Any:
+        """One of the constraints (the same one all through a case), or a value of the bound."""
+        if var not in self._typevars:
+            if var.__constraints__:
+                self._typevars[var] = self.rng.choice(var.__constraints__)
+            elif var.__bound__ is not None and not isinstance(var.__bound__, typing.ForwardRef):
+                self._typevars[var] = var.__bound__
+            else:
+                raise GenerationError(f"no generator for the unconstrained type variable {var}; "
+                                      "pass explicit inputs")
+        return self.value(self._typevars[var])
+
+    def _collection(self, kind: Any, args: tuple, n: int) -> Any:
+        """deque, OrderedDict, defaultdict and Counter with up to ``n`` elements."""
+        if kind is collections.deque:
+            return collections.deque(self.value(args[0] if args else int) for _ in range(n))
+        if kind is collections.Counter:
+            return collections.Counter({self.value(args[0] if args else str): self.rng.randint(1, 20)
+                                        for _ in range(n)})
+        k, v = args if args else (str, int)
+        items = {self.value(k): self.value(v) for _ in range(n)}
+        if kind is collections.defaultdict:
+            factory = typing.get_origin(v) or v
+            return kind(factory if factory in _FACTORIES else None, items)
+        return kind(items)
 
     def sized(self, hint: Any, n: int) -> Any:
         """Like :meth:`value`, but a size-dependent top-level value gets exactly ``n`` elements.
@@ -267,29 +427,46 @@ class Generator:
             return self.sized(sized[0], n) if sized else self.value(hint)
         if hint is str:
             return "".join(r.choice(_ALPHABET) for _ in range(n))
-        if hint is bytes:
-            return bytes(r.randrange(256) for _ in range(n))
+        if hint in (bytes, bytearray):
+            return hint(r.randrange(256) for _ in range(n))
         if origin in (list, typing.List) or hint is list:
             inner = args[0] if args else int
             return [self.value(inner) for _ in range(n)]
+        if (collection := origin or hint) in (set, frozenset):
+            return collection(self._distinct(args[0] if args else int, n, collection.__name__, "elements"))
+        if collection is collections.deque:
+            return self._collection(collection, args, n)
+        if hint is tuple:
+            return tuple(self.value(int) for _ in range(n))
         if origin in (tuple, typing.Tuple) and len(args) == 2 and args[1] is Ellipsis:
             return tuple(self.value(args[0]) for _ in range(n))
         if origin in (dict, typing.Dict) or hint is dict:
             k, v = args if args else (str, int)
-            out: dict = {}
-            attempts = 0
-            while len(out) < n:
-                attempts += 1
-                if attempts > 20 * n + 100:
-                    raise ValueError(f"cannot build a dict with {n} distinct keys of type {k!r}")
-                out[self.value(k)] = self.value(v)
-            return out
+            return {key: self.value(v) for key in self._distinct(k, n, "dict", "keys")}
         if np is not None and _is_ndarray(hint, origin):
             dims = _find_dims(args)
             if dims:  # scale the rows, keep sizes the hint fixes for the other dimensions
                 dims = (None,) + dims[1:]
             return self._array(_find_np_scalar(args), n, ndim=_find_ndim(args), dims=dims)
         return self.value(hint)
+
+    def _distinct(self, hint: Any, n: int, kind: str, what: str) -> list:
+        """Exactly ``n`` different values of a type; GenerationError when it hasn't that many."""
+        found: dict = {}  # not a set: the order must not depend on string hashing
+        misses = 0
+        while len(found) < n:
+            before = len(found)
+            try:
+                found[self.value(hint)] = None
+            except GenerationError:
+                raise
+            except TypeError as exc:
+                raise GenerationError(f"cannot build a {kind} of type {_type_name(hint)}: {exc}") from None
+            misses = 0 if len(found) > before else misses + 1
+            if misses > 10_000:
+                raise GenerationError(f"cannot build a {kind} with {n} distinct {what} of type {_type_name(hint)} "
+                                      f"(found {len(found)}); pass smaller sizes or `make_input=`")
+        return list(found)
 
     def _array(self, dtype: Any, n: int | None = None, ndim: int = 1, dims: tuple | None = None) -> Any:
         """An array with ``n`` rows (random if None). Other dimensions use the size a shape hint
@@ -327,6 +504,100 @@ class Generator:
         if self.cfg.special_floats and n and self._edge():
             arr[g.integers(0, n)] = self.rng.choice([np.inf, -np.inf, np.nan, -0.0])
         return arr
+
+
+_COLLECTIONS = (collections.deque, collections.OrderedDict, collections.defaultdict, collections.Counter)
+_FACTORIES = (int, float, str, bytes, bool, list, dict, set, tuple)
+
+
+def _type_name(hint: Any) -> str:
+    return hint.__name__ if isinstance(hint, type) and not typing.get_args(hint) else str(hint)
+
+
+def _has_fields(hint: Any) -> bool:
+    """A class whose values are generated field by field, so it may contain itself."""
+    return _is_typeddict(hint) or (isinstance(hint, type) and (is_dataclass(hint) or hasattr(hint, "_fields")))
+
+
+def _is_typeddict(hint: Any) -> bool:
+    return isinstance(hint, type) and issubclass(hint, dict) and hasattr(hint, "__required_keys__")
+
+
+# ---- standard library value types ----
+
+_PATH_WORDS = ["data", "src", "a", "readme", "my file", "çığ", "archive", "v1.2", ".hidden", "UPPER"]
+_PATH_SUFFIXES = ["", "", ".txt", ".py", ".tar.gz", ".JSON", "."]
+
+
+def _path_parts(gen: Generator) -> list[str]:
+    r = gen.rng
+    parts = [r.choice(_PATH_WORDS) for _ in range(r.randint(0, 3))]
+    return [*parts, r.choice(_PATH_WORDS) + r.choice(_PATH_SUFFIXES)]
+
+
+def _path(gen: Generator) -> pathlib.Path:
+    """A relative path below a folder that does not exist: the function under test may open,
+    write or delete what it is given, so never the current folder, ``..`` or an absolute path."""
+    return pathlib.Path(f"rustparity-{gen.rng.getrandbits(32):08x}", *_path_parts(gen))
+
+
+def _pure_path(kind: Any) -> Callable[[Generator], Any]:
+    def make(gen: Generator) -> Any:
+        if gen._edge():
+            return kind(gen.rng.choice(["", ".", "..", "/", "a/../b", "/a//b/", "C:\\x\\y.txt"]))
+        return kind(gen.rng.choice(["", "", "/", ".."]), *_path_parts(gen))
+    return make
+
+
+def _uuid(gen: Generator) -> uuid.UUID:
+    if gen._edge():
+        return uuid.UUID(int=gen.rng.choice([0, 2**128 - 1, 1]))
+    bits, version = gen.rng.getrandbits(128), gen.rng.choice([1, 3, 4, 5, None])
+    return uuid.UUID(int=bits) if version is None else uuid.UUID(int=bits, version=version)
+
+
+def _ip(kind: Any, bits: int) -> Callable[[Generator], Any]:
+    """An address, or a network / interface, which also have a prefix length."""
+    def make(gen: Generator) -> Any:
+        r = gen.rng
+        loopback = 1 if bits == 128 else 0x7F000001
+        address = r.choice([0, 1, loopback, 2**bits - 1]) if gen._edge() else r.getrandbits(bits)
+        if kind in (ipaddress.IPv4Address, ipaddress.IPv6Address):
+            return kind(address)
+        prefix = r.choice([0, bits]) if gen._edge() else r.randint(0, bits)
+        if kind in (ipaddress.IPv4Network, ipaddress.IPv6Network):
+            address = address >> (bits - prefix) << (bits - prefix)  # no bits set after the prefix
+        return kind((address, prefix))
+    return make
+
+
+def _range(gen: Generator) -> range:
+    """Small bounds: the function under test probably loops over it."""
+    r, most = gen.rng, gen.cfg.max_len
+    start = r.randint(-most, most)
+    return range(start, start + r.randint(-most, 2 * most), r.choice([1, 1, 1, 2, 3, -1, -2]))
+
+
+def _slice(gen: Generator) -> slice:
+    r, most = gen.rng, gen.cfg.max_len
+
+    def bound() -> int | None:
+        return None if r.random() < 0.3 else r.randint(-most - 2, most + 2)
+    return slice(bound(), bound(), r.choice([None, None, 1, 2, -1, -3]))
+
+
+_STDLIB: dict[Any, Callable[[Generator], Any]] = {
+    pathlib.Path: _path, type(pathlib.Path()): _path,
+    pathlib.PurePath: _pure_path(pathlib.PurePath),
+    pathlib.PurePosixPath: _pure_path(pathlib.PurePosixPath),
+    pathlib.PureWindowsPath: _pure_path(pathlib.PureWindowsPath),
+    uuid.UUID: _uuid, range: _range, slice: _slice,
+    ipaddress.IPv4Address: _ip(ipaddress.IPv4Address, 32), ipaddress.IPv6Address: _ip(ipaddress.IPv6Address, 128),
+    ipaddress.IPv4Network: _ip(ipaddress.IPv4Network, 32), ipaddress.IPv6Network: _ip(ipaddress.IPv6Network, 128),
+    ipaddress.IPv4Interface: _ip(ipaddress.IPv4Interface, 32),
+    ipaddress.IPv6Interface: _ip(ipaddress.IPv6Interface, 128),
+    io.BytesIO: lambda gen: io.BytesIO(gen.value(bytes)), io.StringIO: lambda gen: io.StringIO(gen.value(str)),
+}
 
 
 def _is_ndarray(hint: Any, origin: Any) -> bool:
@@ -380,9 +651,9 @@ def is_sized_hint(hint: Any) -> bool:
     origin, args = typing.get_origin(hint), typing.get_args(hint)
     if origin is typing.Union or (sys.version_info >= (3, 10) and origin is types.UnionType):
         return any(is_sized_hint(a) for a in args)
-    if hint in (str, bytes, list, dict):
+    if hint in (str, bytes, bytearray, list, dict, tuple, set, frozenset, collections.deque):
         return True
-    if origin in (list, typing.List, dict, typing.Dict):
+    if origin in (list, typing.List, dict, typing.Dict, set, frozenset, collections.deque):
         return True
     if origin in (tuple, typing.Tuple) and len(args) == 2 and args[1] is Ellipsis:
         return True
@@ -540,6 +811,7 @@ def _case_from_plan(plan: list[tuple[str, Any, Any, bool]], gen: Generator,
                     provided: dict[str, list] | None, i: int) -> Case:
     """One Case for a parameter plan; parameters in ``provided`` take item ``i`` of their list."""
     args, kwargs = [], {}
+    gen.new_case()
     for name, kind, hint, required in plan:
         value = provided[name][i % len(provided[name])] if hint is _PROVIDED else gen.value(hint)
         # required positional parameters come first, so they go by position; an optional one
@@ -557,7 +829,7 @@ def case_for_size(fn: Callable, size: int, seed: int = 0, config: GenConfig | No
     """One Case for ``fn`` in which every size-dependent argument has exactly ``size`` elements."""
     positional, keyword = _required_param_hints(fn, stub)
     if not any(is_sized_hint(h) for h in [*positional, *keyword.values()]):
-        raise GenerationError(f"{getattr(fn, '__name__', fn)}: no list/str/dict/array parameter to scale; "
+        raise GenerationError(f"{getattr(fn, '__name__', fn)}: no list/str/dict/set/array parameter to scale; "
                               "pass `make_input=`.")
     gen = Generator(seed, config)
 

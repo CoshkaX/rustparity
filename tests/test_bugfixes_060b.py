@@ -83,12 +83,10 @@ def test_float_edge_values_respect_float_range_and_genconfig_is_validated():
 
 
 def test_check_class_skips_methods_whose_hints_have_no_generator():
-    import enum
-
     from rustparity import check_class
 
-    class Day(enum.Enum):
-        MON = 1
+    class Day:
+        value = 1
 
     class Cal:
         def __init__(self, n: int):

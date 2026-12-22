@@ -7,7 +7,11 @@ and keep any that still fail with the same mismatch kind.
 
 from __future__ import annotations
 
+import collections
+import copy
 import dataclasses
+import enum
+import io
 import math
 from typing import Any, Callable, Iterator
 
@@ -33,16 +37,71 @@ def _seq_candidates(v: Any) -> Iterator[Any]:
             for i in range(0, n, k):
                 yield v[:i] + v[i + k:]
             k //= 2
-    if isinstance(v, (str, bytes)):
+    if isinstance(v, (str, bytes, bytearray)):
         return
     for i, item in enumerate(v):  # simplify individual elements
         for c in candidates(item):
             yield v[:i] + (type(v)([c]) if isinstance(v, list) else (c,)) + v[i + 1:]
 
 
+def _scalar_subclass(v: Any) -> bool:
+    if np is not None and isinstance(v, np.generic):
+        return v.dtype.kind in "biufcSU"
+    return isinstance(v, (int, float, str, bytes)) and type(v) not in (bool, int, float, str, bytes)
+
+
+def _dict_like(v: dict, changes: dict) -> dict:
+    """``changes`` as the same kind of dict as ``v`` (Counter, OrderedDict, defaultdict...)."""
+    if type(v) is dict:
+        return changes
+    out = copy.copy(v)
+    out.clear()
+    out.update(changes)
+    return out
+
+
+def _enum_candidates(v: Any) -> Iterator[Any]:
+    """Members defined before this one; for a Flag, the same value with fewer members."""
+    if isinstance(v, enum.Flag):
+        if v.value:
+            yield type(v)(0)
+            for m in type(v):
+                if m.value and m in v and m != v:
+                    yield v & ~m
+        return
+    for m in type(v):
+        if m is v:
+            return
+        yield m
+
+
+def _collection_candidates(v: Any) -> Iterator[Any]:
+    """deque, BytesIO, StringIO and range: like their contents, in the same type."""
+    if isinstance(v, collections.deque):
+        for c in _seq_candidates(list(v)):
+            yield collections.deque(c, v.maxlen)
+    elif isinstance(v, range):
+        for start, stop, step in ((0, 0, 1), (0, v.stop, v.step), (v.start, v.stop, 1),
+                                  *((v.start, s, v.step) for s in candidates(v.stop))):
+            if len(c := range(start, stop, step)) <= len(v):
+                yield c
+    elif type(v) in (io.BytesIO, io.StringIO) and not v.closed and v.tell() == 0:
+        for c in candidates(v.getvalue()):
+            yield type(v)(c)
+
+
 def candidates(v: Any) -> Iterator[Any]:
     """Yield values 'simpler' than ``v``, roughly simplest first."""
-    if isinstance(v, bool):
+    if isinstance(v, enum.Enum):  # before int and str: an IntEnum member must stay a member
+        yield from _enum_candidates(v)
+    elif _scalar_subclass(v):  # np.float32(1.5), a str subclass: keep the type
+        plain = next((t for t in (int, float, str, bytes) if isinstance(v, t)), None)
+        for c in candidates(plain(v) if plain is not None else v.item()):
+            try:
+                yield type(v)(c)
+            except Exception:  # noqa: BLE001 - its constructor may take something else
+                return
+    elif isinstance(v, bool):
         if v:
             yield False
     elif isinstance(v, int):
@@ -69,18 +128,20 @@ def candidates(v: Any) -> Iterator[Any]:
         for name, item in zip(v._fields, v):
             for c in candidates(item):
                 yield v._replace(**{name: c})
-    elif isinstance(v, (str, bytes, list, tuple)):
+    elif isinstance(v, (str, bytes, bytearray, list, tuple)):
         yield from _seq_candidates(v)
+    elif isinstance(v, (collections.deque, range, io.BytesIO, io.StringIO)):
+        yield from _collection_candidates(v)
     elif isinstance(v, (set, frozenset)):
         items = sorted(v, key=repr)  # deterministic order for a stable shrink
         for c in _seq_candidates(items):
             yield type(v)(c)
     elif isinstance(v, dict):
         for k in list(v):
-            yield {kk: vv for kk, vv in v.items() if kk != k}
+            yield _dict_like(v, {kk: vv for kk, vv in v.items() if kk != k})
         for k, val in v.items():
             for c in candidates(val):
-                yield {**v, k: c}
+                yield _dict_like(v, {**v, k: c})
     elif dataclasses.is_dataclass(v) and not isinstance(v, type):
         for f in dataclasses.fields(v):
             if not f.init:

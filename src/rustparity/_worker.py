@@ -271,6 +271,8 @@ def _changed_args(before, args, kwargs):
     if before is None:
         return None
     after = _dumps((args, kwargs))
+    if after is None:  # they could be pickled before the call: e.g. a stream is closed now
+        after = _dumps(_snapshot((args, kwargs)))
     return None if after is None or after == before else after
 
 

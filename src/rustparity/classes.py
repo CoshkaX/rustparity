@@ -15,9 +15,9 @@ import inspect
 import time
 import types
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 
-from ._errors import is_result
+from ._errors import ExceptionRule, is_result
 from ._hypothesis import draw, is_strategy
 from ._stubs import require_stub
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
@@ -117,6 +117,7 @@ def check_class(
     equal_nan: bool = True,
     strict_types: bool = False,
     exceptions: str = "type",
+    exception_map: Mapping[Any, Any] | None = None,
     compare_state: bool = True,
     check_mutation: bool = True,
     shrink: bool = True,
@@ -148,8 +149,7 @@ def check_class(
     for label, cls in (("ref_cls", ref_cls), ("impl_cls", impl_cls)):
         if not isinstance(cls, type):
             raise TypeError(f"check_class compares classes, but {label} is {cls!r}; use check() for functions")
-    if exceptions not in ("type", "any", "message"):
-        raise ValueError("exceptions must be 'type', 'any' or 'message'")
+    rule = ExceptionRule.of(exceptions, exception_map)
     from .runner import _check_counts
     _check_counts(n=n, steps=steps, max_reported=max_reported, bench_repeat=bench_repeat)
     require_stub(stub)
@@ -225,7 +225,7 @@ def check_class(
         run_async = wants_async(*(getattr(ref_cls, m) for m in callable_names),
                                 *(getattr(impl_cls, m) for m in callable_names))
     with Invoker(run_async, max_items) as invoker:
-        runner = _Runner(ref_cls, impl_cls, tol, exceptions, check_mutation, compare_state, invoker)
+        runner = _Runner(ref_cls, impl_cls, tol, rule, check_mutation, compare_state, invoker)
         passing = _run_all(runner, sequences, report, max_reported, shrink)
         if bench and passing:
             try:
@@ -240,7 +240,7 @@ def check_class(
 
 
 class _Runner:
-    def __init__(self, ref_cls: type, impl_cls: type, tol: Tolerance, exceptions: str, mutation: bool,
+    def __init__(self, ref_cls: type, impl_cls: type, tol: Tolerance, exceptions: ExceptionRule, mutation: bool,
                  compare_state: bool, invoker: Invoker):
         self.ref_cls, self.impl_cls, self.tol = ref_cls, impl_cls, tol
         self.exceptions, self.mutation, self.compare_state, self.invoker = exceptions, mutation, compare_state, invoker

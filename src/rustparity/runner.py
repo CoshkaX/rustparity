@@ -14,15 +14,15 @@ import time
 from datetime import datetime
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 
-from ._errors import is_result
+from ._errors import ExceptionRule, is_result
 from .compare import Difference, Tolerance, compare
 from ._hypothesis import draw, is_strategy
 from ._stubs import require_stub
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .remote import is_remote
-from .generate import Case, GenConfig, GenerationError, cases_from_signature
+from .generate import Case, GenConfig, GenerationError, cases_from_signature, show
 from .shrink import shrink_case
 
 
@@ -46,7 +46,7 @@ class Mismatch:
             head += f"  (shrunk from {_trim(repr(self.original))})"
         text = f"{head}\n  {self.kind}: {self.detail}"
         if self.similar:
-            same = "the same kind of difference" if self.kind == "value" else "the same result"
+            same = "the same kind of difference" if self.kind in ("value", "mutation") else "the same result"
             text += f"\n  (+{self.similar} more failing {_inputs(self.similar)} with {same})"
         return text
 
@@ -266,7 +266,7 @@ class Report:
                 if m.original is not None:
                     lines.append(f"  - shrunk from `{_md(_trim(repr(m.original)))}`")
                 if m.similar:
-                    same = "the same kind of difference" if m.kind == "value" else "the same result"
+                    same = "the same kind of difference" if m.kind in ("value", "mutation") else "the same result"
                     lines.append(f"  - +{m.similar} more failing {_inputs(m.similar)} with {same}")
                 lines.append("")
                 lines.append("  ```")
@@ -292,14 +292,14 @@ class _NoMismatch:
 _NONE = _NoMismatch()
 
 
-def _judge(ref: Callable, impl: Callable, case: Case, tol: Tolerance, exceptions: str,
+def _judge(ref: Callable, impl: Callable, case: Case, tol: Tolerance, exceptions: ExceptionRule,
            mutation: bool = True, invoker: Invoker | None = None) -> tuple[Mismatch | None, bool]:
     """Run both implementations on one case. Returns (mismatch or None, both returned normally)."""
     return _verdict(ref, case, _call(ref, case, invoker), _call(impl, case, invoker), tol, exceptions, mutation)
 
 
 def _verdict(ref: Callable, case: Case, r_res: tuple[bool, Any, tuple, dict], i_res: tuple[bool, Any, tuple, dict],
-             tol: Tolerance, exceptions: str, mutation: bool = True,
+             tol: Tolerance, exceptions: ExceptionRule, mutation: bool = True,
              same: Callable[[Any, Any], bool] | None = None) -> tuple[Mismatch | None, bool]:
     """Judge two results of :func:`_call`. ``same(r_val, i_val)`` can declare a pair equal before
     comparing (e.g. two methods that both return their own object)."""
@@ -315,15 +315,16 @@ def _verdict(ref: Callable, case: Case, r_res: tuple[bool, Any, tuple, dict], i_
         if diff:
             return Mismatch(case, "value", str(diff), group=_group_key(diff), shrink_key=_shape_key(diff)), True
         if mutation:
-            detail = _mutation(ref, case, (r_args, r_kw), (i_args, i_kw), tol)
-            if detail:
-                return Mismatch(case, "mutation", detail), False
+            found = _mutation(ref, case, (r_args, r_kw), (i_args, i_kw), tol)
+            if found:
+                return Mismatch(case, "mutation", found[0], group=found[1]), False
         return None, True
     if not r_ok and not i_ok:
         rt, it = type(r_val).__name__, type(i_val).__name__
-        if exceptions == "type" and rt != it:
+        same_class = exceptions.same_class(r_val, i_val)
+        if exceptions.mode == "type" and not same_class:
             return Mismatch(case, "exception", f"ref raised {rt}, impl raised {it}"), False
-        if exceptions == "message" and (rt, str(r_val)) != (it, str(i_val)):
+        if exceptions.mode == "message" and not (same_class and str(r_val) == str(i_val)):
             return Mismatch(case, "exception", f"ref: {rt}({r_val}) / impl: {it}({i_val})"), False
         return None, False
     if r_ok:
@@ -410,8 +411,9 @@ def _arg_label(fn: Callable, index: int) -> str:
 
 
 def _mutation(ref: Callable, case: Case, ref_after: tuple[tuple, dict], impl_after: tuple[tuple, dict],
-              tol: Tolerance) -> str | None:
-    """Describe the first argument that one side changed in place differently from the other."""
+              tol: Tolerance) -> tuple[str, str] | None:
+    """Describe the first argument that one side changed in place differently from the other, with
+    the key under which such mismatches are grouped."""
     (r_args, r_kw), (i_args, i_kw) = ref_after, impl_after
     items = [(i, case.args[i], r_args[i], i_args[i]) for i in range(len(case.args))]
     items += [(k, case.kwargs[k], r_kw[k], i_kw[k]) for k in case.kwargs]
@@ -423,12 +425,14 @@ def _mutation(ref: Callable, case: Case, ref_after: tuple[tuple, dict], impl_aft
         label = _arg_label(ref, key) if isinstance(key, int) else f"argument {key!r}"
         r_changed = _same(before, r_after, tol) is False
         i_changed = _same(before, i_after, tol) is False
-        states = f"(after the call: ref has {_trim(repr(r_after))}, impl has {_trim(repr(i_after))})"
+        states = f"(after the call: ref has {_trim(show(r_after))}, impl has {_trim(show(i_after))})"
         if r_changed and not i_changed:
-            return f"ref changed {label} in place, impl left it unchanged {states}"
+            return f"ref changed {label} in place, impl left it unchanged {states}", f"mutation|ref|{label}"
         if i_changed and not r_changed:
-            return f"impl changed {label} in place, ref left it unchanged {states}"
-        return f"both changed {label} in place, but differently {states}"
+            return f"impl changed {label} in place, ref left it unchanged {states}", f"mutation|impl|{label}"
+        diff = compare(r_after, i_after, tol)
+        return (f"both changed {label} in place, but differently {states}",
+                f"mutation|both|{label}|{_group_key(diff) if diff else ''}")
     return None
 
 
@@ -461,6 +465,7 @@ def check(
     equal_nan: bool = True,
     strict_types: bool = False,
     exceptions: str = "type",
+    exception_map: Mapping[Any, Any] | None = None,
     gen_config: GenConfig | None = None,
     bench: bool = True,
     bench_repeat: int = 5,
@@ -485,6 +490,8 @@ def check(
         A Hypothesis strategy is also accepted: ``n`` values are drawn from it.
     exceptions: "type" (same exception class name), "any" (both raise), or
         "message" (same class name and message).
+    exception_map: exception classes of ``impl`` that stand for differently named ones of ``ref``,
+        e.g. ``{"TomlParsingError": "TOMLDecodeError"}``; a list gives several. Names or classes.
     shrink: reduce each reported failing input to a smaller one that fails the same way.
     check_mutation: also fail when one side changes an argument in place and the other
         does not (or changes it differently).
@@ -507,8 +514,7 @@ def check(
     max_items: a generator or other iterator result is consumed into a list of at most this
         many items, which are compared one by one.
     """
-    if exceptions not in ("type", "any", "message"):
-        raise ValueError("exceptions must be 'type', 'any' or 'message'")
+    rule = ExceptionRule.of(exceptions, exception_map)
     if threads < 0 or threads == 1:
         raise ValueError("threads must be 0 (off) or at least 2")
     _check_counts(n=n, max_reported=max_reported, bench_repeat=bench_repeat)
@@ -519,7 +525,7 @@ def check(
         run_async = wants_async(ref, impl)
     with Invoker(run_async, max_items) as invoker:
         return _check(ref, impl, inputs, invoker, tol, n=n, seed=seed, rtol=rtol, atol=atol,
-                      equal_nan=equal_nan, strict_types=strict_types, exceptions=exceptions,
+                      equal_nan=equal_nan, strict_types=strict_types, rule=rule,
                       gen_config=gen_config, bench=bench, bench_repeat=bench_repeat,
                       max_reported=max_reported, shrink=shrink, check_mutation=check_mutation,
                       threads=threads, thread_timeout=thread_timeout, log_dir=log_dir,
@@ -527,7 +533,7 @@ def check(
 
 
 def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker: Invoker, tol: Tolerance, *,
-           n: int, seed: int, rtol: float, atol: float, equal_nan: bool, strict_types: bool, exceptions: str,
+           n: int, seed: int, rtol: float, atol: float, equal_nan: bool, strict_types: bool, rule: ExceptionRule,
            gen_config: GenConfig | None, bench: bool, bench_repeat: int, max_reported: int, shrink: bool,
            check_mutation: bool, threads: int, thread_timeout: float, log_dir: str | Path | None,
            strategies: dict[str, Any] | None, stub: str | Path | None, group_mismatches: bool) -> Report:
@@ -562,7 +568,7 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
 
     for case in cases:
         report.n_cases += 1
-        mismatch, both_ok = _judge(ref, impl, case, tol, exceptions, check_mutation, invoker)
+        mismatch, both_ok = _judge(ref, impl, case, tol, rule, check_mutation, invoker)
         if mismatch is None:
             if both_ok:
                 ok_cases.append(case)
@@ -594,7 +600,7 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
 
             def fails_like(attr: str, want: str) -> Callable[[Case], bool]:
                 def check_case(c: Case) -> bool:
-                    m = _judge(ref, impl, c, tol, exceptions, check_mutation, invoker)[0] or _NONE
+                    m = _judge(ref, impl, c, tol, rule, check_mutation, invoker)[0] or _NONE
                     return m.kind == kind and (not want or getattr(m, attr, "") == want)
                 return check_case
 
@@ -613,7 +619,7 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
                         twin.similar += 1
                     continue
                 seen.add(key)
-                shrunk = _judge(ref, impl, small, tol, exceptions, check_mutation, invoker)[0]
+                shrunk = _judge(ref, impl, small, tol, rule, check_mutation, invoker)[0]
                 if shrunk is not None:
                     shrunk.original = case
                     mismatch = shrunk
@@ -661,7 +667,7 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
         generated = inputs is None or drawn
         settings = {"n": n if generated else None, "seed": seed if generated else None,
                     "inputs_given": inputs is not None and not drawn, "inputs_strategy": drawn, "rtol": rtol, "atol": atol, "equal_nan": equal_nan,
-                    "strict_types": strict_types, "exceptions": exceptions, "check_mutation": check_mutation,
+                    "strict_types": strict_types, "exceptions": rule.mode, "exception_map": rule.settings(), "check_mutation": check_mutation,
                     "threads": threads, "run_async": invoker.run_async, "group_mismatches": group_mismatches,
                     "strategies": sorted(strategies) if strategies else None,
                     "stub": str(stub) if stub is not None else None}
@@ -819,15 +825,15 @@ def assert_parity(ref: Callable, impl: Callable, inputs: Iterable[Any] | None = 
 
 
 def assert_same(ref: Callable, impl: Callable, *args: Any, tolerance: Tolerance | None = None,
-                exceptions: str = "type", check_mutation: bool = True, **kwargs: Any) -> None:
+                exceptions: str = "type", check_mutation: bool = True,
+                exception_map: Mapping[Any, Any] | None = None, **kwargs: Any) -> None:
     """Check one call. Designed for Hypothesis, which then generates and shrinks inputs::
 
         @given(st.lists(st.floats(allow_nan=False)))
         def test_mean(xs):
             assert_same(mean_py, rust_ext.mean, xs, tolerance=Tolerance(rtol=1e-9))
     """
-    if exceptions not in ("type", "any", "message"):
-        raise ValueError("exceptions must be 'type', 'any' or 'message'")
-    mismatch, _ = _judge(ref, impl, Case(args, kwargs), tolerance or Tolerance(), exceptions, check_mutation)
+    rule = ExceptionRule.of(exceptions, exception_map)
+    mismatch, _ = _judge(ref, impl, Case(args, kwargs), tolerance or Tolerance(), rule, check_mutation)
     if mismatch is not None:
         raise AssertionError(str(mismatch))

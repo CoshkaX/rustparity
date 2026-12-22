@@ -47,8 +47,25 @@ def _common(p: argparse.ArgumentParser, *, cases: bool = True) -> None:
     p.add_argument("--version", action="version", version=f"rustparity {__version__}")
 
 
-def _check_opts(p: argparse.ArgumentParser) -> None:
+def _exception_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument("--exceptions", choices=["type", "any", "message"], default="type")
+    p.add_argument("--exception-map", action="append", metavar="IMPL=REF", default=[],
+                   help="IMPL's exception class IMPL stands for REF's class REF, e.g. "
+                        "TomlParsingError=TOMLDecodeError (can be repeated)")
+
+
+def _exception_map(pairs: list[str]) -> dict[str, list[str]] | None:
+    out: dict[str, list[str]] = {}
+    for pair in pairs:
+        impl, eq, ref = pair.partition("=")
+        if not (eq and impl.strip() and ref.strip()):
+            raise ValueError(f"--exception-map must look like IMPL=REF, got {pair!r}")
+        out.setdefault(impl.strip(), []).append(ref.strip())
+    return out or None
+
+
+def _check_opts(p: argparse.ArgumentParser) -> None:
+    _exception_opts(p)
     p.add_argument("--no-special-floats", action="store_true", help="do not generate inf/nan/-0.0")
     p.add_argument("--no-bench", action="store_true")
     p.add_argument("--no-shrink", action="store_true", help="report failing inputs as found, without shrinking")
@@ -105,7 +122,7 @@ def _parser(command: str) -> argparse.ArgumentParser:
         p.add_argument("--methods", help="comma-separated methods to call (default: all shared public methods)")
         p.add_argument("--exclude", help="comma-separated methods not to call")
         p.add_argument("--no-state", action="store_true", help="do not compare the objects' public attributes")
-        p.add_argument("--exceptions", choices=["type", "any", "message"], default="type")
+        _exception_opts(p)
         p.add_argument("--no-special-floats", action="store_true", help="do not generate inf/nan/-0.0")
         p.add_argument("--no-bench", action="store_true")
         p.add_argument("--no-shrink", action="store_true", help="report failing sequences as found")
@@ -200,12 +217,14 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
         report = check_class(
             load_callable(args.ref), load_callable(args.impl), n=args.n, steps=args.steps, seed=args.seed,
             methods=_names(args.methods), exclude=_names(args.exclude) or (), compare_state=not args.no_state,
-            exceptions=args.exceptions, gen_config=GenConfig(special_floats=not args.no_special_floats),
+            exceptions=args.exceptions, exception_map=_exception_map(args.exception_map),
+            gen_config=GenConfig(special_floats=not args.no_special_floats),
             bench=not args.no_bench, shrink=not args.no_shrink, check_mutation=not args.no_mutation_check,
             stub=args.stub, **tol)
         return report, report.ok
 
     opts = dict(n=args.n, seed=args.seed, exceptions=args.exceptions,
+                exception_map=_exception_map(args.exception_map),
                 gen_config=GenConfig(special_floats=not args.no_special_floats),
                 bench=not args.no_bench, shrink=not args.no_shrink,
                 check_mutation=not args.no_mutation_check, threads=args.threads, log_dir=args.log_dir,

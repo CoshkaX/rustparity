@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+- **Many more types are generated.** `Enum` / `IntEnum` / `Flag`, `NamedTuple`, `TypedDict`, `NewType`, `type X = ...`, constrained or bound type variables (`AnyStr`: the same type for every parameter of a case), `UUID`, `pathlib` paths, `ipaddress` types, `deque`, `Counter`, `OrderedDict`, `defaultdict`, `range`, `slice`, and `BytesIO` / `StringIO` (also for `BinaryIO`, `TextIO` and `IO[...]`). Functions with such parameters used to be skipped with "no generator for type hint". A generated `Path` is always below a folder that does not exist, so a function that writes or deletes files cannot touch real ones.
+- **`exception_map=`** for `check`, `scan`, `check_class`, `assert_same` and `parity_test(s)` (CLI: `--exception-map IMPL=REF`, repeatable): exception classes of the implementation that stand for differently named ones of the reference, such as `{"TomlParsingError": "TOMLDecodeError"}` (#10).
+- **`scale` grows sets**: `set[T]` and `frozenset[T]` get exactly `n` distinct elements, or a `GenerationError` when the type has fewer values (`set[bool]`). `deque[T]`, `bytearray` and plain `tuple` are sized too (#11).
+- A dataclass that contains a list of itself (a tree) can be generated; it always failed with "nested more than 20 levels deep".
+- One function whose inputs could not be built stopped a whole `scan` with an error: a dataclass whose `__post_init__` rejects some values (its fields are now drawn again), one with an `InitVar`, and element types that can't be hashed (`set[list[int]]`, now "skipped").
+- `deque` results are compared item by item, so float tolerances and NaN rules apply inside them.
+- Arguments changed in place differently are grouped like value differences, instead of filling the report with the same finding five times. `BytesIO` / `StringIO` inputs are shown by their contents.
+- `in_python`: changes to a `deque`, `BytesIO`, `StringIO`, an object with `__slots__`, or a list inside a tuple argument are brought back to the caller; they were lost and reported as a difference.
+- Shrinking keeps the type of enum members, numpy scalars, `Counter`, `OrderedDict` and `defaultdict` (an `IntEnum` member was replaced by a plain `int`), and also shrinks `bytearray`, `deque`, `range`, `BytesIO` and `StringIO`.
+
 ## 0.6.3-1
 A fix for 0.6.3; on PyPI this version is written 0.6.3.post1 (the standard spelling of 0.6.3-1).
 

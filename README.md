@@ -64,7 +64,7 @@ The only runtime dependency is `numpy`.
 | a port's own class (e.g. a `#[pyclass]`) in place of the reference's `NamedTuple`, dataclass or class of the same name | field by field when `==` says they differ (`#[pyo3(get)]` fields, slots and instance attributes); not with `strict_types=True` |
 | generators and other iterators | a returned iterator is consumed into a list (at most `max_items`, default 100,000) inside the call, so an error raised while iterating counts as an error of the call; an iterator and a list with the same items match unless `strict_types=True`. Iterators nested inside other results are not consumed |
 | `async def` functions, awaitables, async generators | awaited on an event loop in a background thread (works inside pytest-asyncio too); pass `run_async=True` for compiled async functions that need a running loop when called (pyo3-async-runtimes) |
-| exceptions | same class name (`"type"`), both raise (`"any"`), or class + message (`"message"`). A Rust panic counts as an exception named `PanicException` |
+| exceptions | same class name (`"type"`), both raise (`"any"`), or class + message (`"message"`). When the port names its errors differently, `exception_map={"TomlParsingError": "TOMLDecodeError"}` says which of its classes stands for which of the reference's (a list for several; CLI: `--exception-map TomlParsingError=TOMLDecodeError`). A Rust panic counts as an exception named `PanicException` |
 
 Differences come with a path such as `$['scores'][3]` or `$[1, 2]`, so you can see where the results diverged.
 
@@ -72,7 +72,7 @@ Differences come with a path such as `$['scores'][3]` or `$[1, 2]`, so you can s
 
 When you don't pass `inputs=`, `rustparity` reads the reference function's type hints (or, if it has none, the implementation's) and generates `n` deterministic cases (set the seed with `seed=`). Required keyword-only parameters (`def f(x, *, k)`) are generated too and passed by keyword. Edge cases are mixed in on purpose: `0`, `±1`, the integer range limits, empty containers, `inf`, `-inf`, `nan`, `-0.0`, and subnormal floats. Strings include Turkish characters, emoji, tabs, and newlines.
 
-Supported hints: `int`, `float`, `complex`, `bool`, `str`, `bytes`, `None`, `datetime.date` / `datetime` / `time` / `timedelta` (naive, across the whole range, with leap days and the min/max values as edge cases), `Optional`/`Union`, `Literal`, `list[T]`, `tuple[...]`, `dict[K, V]`, `set[T]`, `frozenset[T]`, dataclasses (built from their field types), `np.ndarray`, `npt.NDArray[np.int32]` (and other numeric and bool dtypes), shape hints such as `np.ndarray[tuple[int, int], np.dtype[np.float64]]` (2-D), and numpy scalars such as `np.float32`. Abstract types common in stubs are generated as their concrete counterpart: `Sequence[T]` and `Iterable[T]` as lists, `Mapping[K, V]` as dicts, `AbstractSet[T]` as sets.
+Supported hints: `int`, `float`, `complex`, `bool`, `str`, `bytes`, `None`, `datetime.date` / `datetime` / `time` / `timedelta` (naive, across the whole range, with leap days and the min/max values as edge cases), `Optional`/`Union`, `Literal`, `list[T]`, `tuple[...]`, `dict[K, V]`, `set[T]`, `frozenset[T]`, dataclasses, `NamedTuple` and `TypedDict` (built from their field types; a class may contain itself), `Enum` / `IntEnum` / `Flag` members, `Decimal`, `Fraction`, `UUID`, `pathlib` paths, `ipaddress` addresses, networks and interfaces, `deque`, `Counter`, `OrderedDict`, `defaultdict`, `range`, `slice`, `io.BytesIO` / `StringIO` (also for `BinaryIO` / `TextIO`), `NewType`, `type X = ...`, type variables with constraints or a bound (`AnyStr`), `np.ndarray`, `npt.NDArray[np.int32]` (and other numeric and bool dtypes), shape hints such as `np.ndarray[tuple[int, int], np.dtype[np.float64]]` (2-D), and numpy scalars such as `np.float32`. Abstract types common in stubs are generated as their concrete counterpart: `Sequence[T]` and `Iterable[T]` as lists, `Mapping[K, V]` as dicts, `AbstractSet[T]` as sets. A generated `Path` is always a relative path below a folder that does not exist, because the function under test may write to or delete what it is given.
 
 ### Type hints from `.pyi` stubs
 
@@ -415,7 +415,7 @@ Bugs that rustparity found in real projects and that were reported upstream with
 
 ## Roadmap
 
-- Size-scaling for set and dataclass arguments in `scale`
+- Size-scaling for dataclass arguments in `scale`
 - More [good first issues](https://github.com/CoshkaX/rustparity/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 - More real-world example ports (numba and Cython work too, not only PyO3)
 

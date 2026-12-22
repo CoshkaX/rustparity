@@ -6,6 +6,7 @@ importing them) torch / jax tensors, CuPy arrays, and pandas / polars frames and
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import decimal
 import fractions
@@ -111,6 +112,8 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
             _GUARDING -= 1
 
 
+_SEQUENCES = (list, tuple, collections.deque)  # compared item by item
+
 _GUARDING = 0  # > 0 while some thread compares with the container cycle check on
 _GUARD_LOCK = threading.Lock()
 
@@ -145,7 +148,7 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
                 return d
         return None
 
-    if _GUARDING and not _held and isinstance(e, (dict, list, tuple)) and isinstance(a, (dict, list, tuple)):
+    if _GUARDING and not _held and isinstance(e, (dict, *_SEQUENCES)) and isinstance(a, (dict, *_SEQUENCES)):
         pair = (id(e), id(a))
         active = _ACTIVE_PAIRS.__dict__.setdefault("pairs", set())
         if pair in active:
@@ -169,7 +172,7 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
                 return d
         return None
 
-    if isinstance(e, (list, tuple)) and isinstance(a, (list, tuple)):
+    if isinstance(e, _SEQUENCES) and isinstance(a, _SEQUENCES):
         if tol.strict_types and type(e) is not type(a):
             return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
         if len(e) != len(a):
@@ -413,7 +416,7 @@ def _compare_iterated(e: Any, a: Any, tol: Tolerance, path: str) -> Difference |
     def items(x: Any) -> list | None:
         if isinstance(x, Iterated):
             return x.items
-        if isinstance(x, (list, tuple)):
+        if isinstance(x, _SEQUENCES):
             return list(x)
         if np is not None and isinstance(x, np.ndarray) and x.ndim >= 1:
             return list(x)  # a port often returns an array where Python yields numbers
