@@ -55,11 +55,11 @@ The only runtime dependency is `numpy`.
 |---|---|
 | `int` | exact |
 | `float`, `complex` | `\|a - e\| <= atol + rtol·\|e\|`, NaN==NaN (configurable), signed infinities; `-0.0` equals `0.0` (not with `strict_types=True`) |
-| `bool` | exact, never equal to `int` |
-| `list` / `tuple` / `dict` / `set` | recursive; `list` and `tuple` count as the same unless `strict_types=True`. Set elements and NaN dict keys are paired one-to-one with the same rules |
+| `bool` | exact, never equal to `int`, also as a set element, dict key or array dtype |
+| `list` / `tuple` / `dict` / `set`, `deque`, `array.array`, `collections` containers | recursive; `list` and `tuple` count as the same unless `strict_types=True`. Set elements and NaN dict keys are paired one-to-one with the same rules |
 | `numpy.ndarray`, numpy scalars | shape, then `isclose` elementwise; reports the first bad index |
 | `torch.Tensor`, JAX arrays, CuPy arrays | converted to numpy (torch/jax/cupy are never imported by rustparity) |
-| `pandas` / `polars` `DataFrame` and `Series` | column names, then column-by-column (the index is not compared) |
+| `pandas` / `polars` `DataFrame` and `Series`, Arrow tables and arrays | column names, then column-by-column (the index is not compared) |
 | dataclasses, and objects whose class has no `__eq__` of its own | field by field, with the same tolerance and NaN rules (cycles are compared once) |
 | a port's own class (e.g. a `#[pyclass]`) in place of the reference's `NamedTuple`, dataclass or class of the same name | field by field when `==` says they differ (`#[pyo3(get)]` fields, slots and instance attributes); not with `strict_types=True` |
 | generators and other iterators | a returned iterator is consumed into a list (at most `max_items`, default 100,000) inside the call, so an error raised while iterating counts as an error of the call; an iterator and a list with the same items match unless `strict_types=True`. Iterators nested inside other results are not consumed |
@@ -300,7 +300,7 @@ rustparity scale reference.py:parse my_ext:parse --svg scaling.svg
 
 *The chart above uses illustrative numbers to show what a crossover looks like; it is not a measurement.*
 
-Every list, str, bytes, dict and ndarray argument gets exactly `size` elements (default sizes: 10, 100, 1,000, 10,000, 100,000). Speedups within 5% of 1.0x count as "about the same", so timing noise doesn't produce a fake crossover. On the example crate, `scale` showed that the Rust `mean` is **not faster at any size**: converting `list[float]` to `Vec<f64>` costs more than Python's built-in `sum`. The port isn't worth it.
+Every list, str, bytes, dict, set, deque and ndarray argument gets exactly `size` elements (default sizes: 10, 100, 1,000, 10,000, 100,000). Speedups within 5% of 1.0x count as "about the same", so timing noise doesn't produce a fake crossover. On the example crate, `scale` showed that the Rust `mean` is **not faster at any size**: converting `list[float]` to `Vec<f64>` costs more than Python's built-in `sum`. The port isn't worth it.
 
 ```python
 report = rustparity.scale(reference.parse, my_ext.parse, sizes=[10, 100, 1000, 10000])

@@ -256,9 +256,9 @@ def test_cli_formats_and_github_summary(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     out = tmp_path / "r.json"
     assert main([f"{mod}:ref", f"{mod}:good", "-n", "20", "--format", "json", "-o", str(out)]) == 0
-    assert json.loads(out.read_text())["ok"] is True
+    assert json.loads(out.read_text(encoding="utf-8"))["ok"] is True
     assert json.loads(capsys.readouterr().out)["cases"] == 20
-    assert summary.read_text().startswith("### ✅")
+    assert summary.read_text(encoding="utf-8").startswith("### ✅")
 
 
 @dataclass

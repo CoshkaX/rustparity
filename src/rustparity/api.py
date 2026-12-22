@@ -13,11 +13,12 @@ from __future__ import annotations
 import inspect
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from typing import Any
 
 from . import _worker
-from ._loading import defined_in, load_callable, load_module
+from ._loading import defined_in, load_callable, load_module, split_spec
 from ._stubs import StubError, require_stub, stub_params
 from .remote import is_remote
 
@@ -99,7 +100,7 @@ class ApiReport:
 
 def _resolve(target: Any) -> Any:
     if isinstance(target, str):
-        return load_callable(target) if ":" in target else load_module(target)
+        return load_module(target) if split_spec(target)[1] is None else load_callable(target)
     return target
 
 
@@ -239,6 +240,12 @@ def _entry(name: str, kind: str, ref: dict, impl: dict) -> ApiEntry:
     return ApiEntry(name, kind, "different" if details else "same", details)
 
 
+def _from_stdlib(module: Any, own: str) -> bool:
+    top = str(module or "").split(".")[0]
+    # builtins stays: PyO3 classes without a module name claim to be from there
+    return top != own and top != "builtins" and top in sys.stdlib_module_names
+
+
 def _compare_members(prefix: str, ref: dict, impl: dict, entries: list[ApiEntry]) -> None:
     r_members, i_members = ref.get("members") or {}, impl.get("members") or {}
     for name in sorted(set(r_members) | set(i_members)):
@@ -302,6 +309,11 @@ def api_diff(ref: Any, impl: Any, *, stub: Any = None) -> ApiReport:
             r = dict(r, members={k: v for k, v in (r.get("members") or {}).items()
                                  if v.get("module") is None
                                  or defined_in(v.get("module"), str(r.get("module")))})
+        if str(i.get("file") or "").endswith(".py") and not i.get("exports"):
+            # and what the port imports from the standard library (typing.Optional) is not an extra
+            own = str(i.get("module")).split(".")[0]
+            i = dict(i, members={k: v for k, v in (i.get("members") or {}).items()
+                                 if k in r["members"] or not _from_stdlib(v.get("module"), own)})
         _compare_members("", r, i, report.entries)
     else:
         _compare_described(r["name"], r, i, report.entries)  # the header names both

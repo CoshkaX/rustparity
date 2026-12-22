@@ -137,7 +137,7 @@ def _strict_keys(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None
     others = {k: k for k in a}
     for k in e:
         if k is not others[k] and (tol.strict_types or isinstance(k, _BOOLS) or isinstance(others[k], _BOOLS)):
-            d = _compare(k, others[k], tol, f"{path}[key {show(k)}]")
+            d = _compare(k, others[k], tol, f"{path}[key {_short(k, 100)}]")
             if d:
                 return d
     return None
@@ -229,7 +229,7 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
         if d:
             return d
         for k in e:
-            d = _compare(e[k], a[k], tol, f"{path}[{show(k)}]")
+            d = _compare(e[k], a[k], tol, f"{path}[{_short(k, 100)}]")
             if d:
                 return d
         return None
@@ -350,6 +350,12 @@ def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
             if r_e == r_a:
                 return None
             return Difference(path, f"{type(e).__name__} objects differ (compared by repr)", e, a)
+        # an object of another process (in_python) comes without its callables: a stored function
+        # or lambda can't be compared anyway
+        if "_rp_repr" in getattr(e, "__dict__", ()):
+            a_fields = [n for n in a_fields if n in e_fields or not callable(getattr(a, n, None))]
+        elif "_rp_repr" in getattr(a, "__dict__", ()):
+            e_fields = [n for n in e_fields if n in a_fields or not callable(getattr(e, n, None))]
     if not e_fields and not a_fields:
         return _NOT_PORTED
     if e_fields and a_fields and set(e_fields) != set(a_fields):
@@ -541,7 +547,7 @@ def _compare_nan_keyed(e: dict, a: dict, tol: Tolerance, path: str) -> Any:
             return Difference(path, "values under the keys with NaN differ", e, a)
     for k in e:
         if not _has_nan(k):
-            d = _compare(e[k], a[k], tol, f"{path}[{show(k)}]")
+            d = _compare(e[k], a[k], tol, f"{path}[{_short(k, 100)}]")
             if d:
                 return d
     if any(isinstance(k, tuple) for k in e_nan):

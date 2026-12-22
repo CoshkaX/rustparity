@@ -175,6 +175,15 @@ def _same(a: Any, b: Any) -> bool:
     return type(a) is type(b) and fingerprint(a) == fingerprint(b)
 
 
+def _candidates_until_error(v: Any) -> Iterator[Any]:
+    """A list subclass whose len() raises, a dataclass with an unreadable field, ...: such an input
+    is reported as it was found."""
+    try:
+        yield from candidates(v)
+    except Exception:  # noqa: BLE001
+        return
+
+
 def shrink_case(case: Case, still_fails: Callable[[Case], bool], max_steps: int = 500) -> Case:
     """Greedily shrink the positional and keyword arguments of ``case`` while ``still_fails`` holds."""
     best, steps = case, 0
@@ -184,7 +193,7 @@ def shrink_case(case: Case, still_fails: Callable[[Case], bool], max_steps: int 
         slots = [("arg", i) for i in range(len(best.args))] + [("kw", k) for k in best.kwargs]
         for where, key in slots:
             current = best.args[key] if where == "arg" else best.kwargs[key]
-            for cand in candidates(current):
+            for cand in _candidates_until_error(current):
                 if _same(current, cand):
                     continue
                 steps += 1

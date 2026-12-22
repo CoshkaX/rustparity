@@ -14,19 +14,28 @@ else can run arbitrary code.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import os
 import pickle
 import random
 import threading
+import time
 import warnings
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from ._text import message
 from .generate import Case, fingerprint
+
+try:
+    import msvcrt
+except ImportError:  # not Windows
+    msvcrt = None  # type: ignore[assignment]
+
+_LOCK_AT = 2**31 - 2  # the byte that is locked: far from the header, which readers need
 
 FORMAT = "rustparity-calls"
 VERSION = 1
@@ -37,6 +46,30 @@ MAGIC = b"RUSTPARITY-CALLS\n"
 
 def _recording_enabled() -> bool:
     return os.environ.get("RUSTPARITY_RECORD", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+@contextlib.contextmanager
+def _exclusive(f: Any) -> Iterator[None]:
+    """Keep other processes from appending at the same moment. On Windows appending is a seek to the
+    end and then a write, so two processes can overwrite each other; elsewhere it is one step."""
+    if msvcrt is None:
+        yield
+        return
+    fd, deadline = f.fileno(), time.monotonic() + 30
+    while True:
+        os.lseek(fd, _LOCK_AT, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:  # another process holds it
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.001)
+    try:
+        yield
+    finally:
+        os.lseek(fd, _LOCK_AT, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 class _Recorder:
@@ -81,8 +114,9 @@ class _Recorder:
         if not self.path.exists():
             self._create()
         # one write per call keeps records from different threads or processes whole
-        with open(self.path, "ab") as f:
+        with open(self.path, "ab") as f, _exclusive(f):
             f.write(blob)
+            f.flush()
 
     def _create(self) -> None:
         """Create the file with its header in one step, so another process appending at the same

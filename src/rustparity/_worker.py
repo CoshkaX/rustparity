@@ -8,6 +8,7 @@ Messages are pickles with an 8-byte length in front, read from stdin and written
 """
 
 import asyncio
+import enum
 import importlib
 import importlib.util
 import inspect
@@ -39,6 +40,18 @@ def _receive():
 
 # ---- loading ---------------------------------------------------------------------------------
 
+def _split_spec(spec):
+    """"module:attr" -> ("module", "attr"); without an attribute -> (spec, None). The colon of a
+    Windows drive (C:\\folder\\file.py) is part of the path."""
+    target, colon, attr = spec.rpartition(":")
+    if not colon or (len(target) == 1 and target.isalpha() and attr[:1] in ("\\", "/")):
+        return spec, None
+    return target, attr
+
+
+_FROM_FILES = {}  # module name -> the file this process loaded it from
+
+
 def _load_module(target):
     if target.endswith(".py"):
         path = os.path.abspath(target)
@@ -46,7 +59,11 @@ def _load_module(target):
             raise FileNotFoundError("no such file: " + path)
         name = os.path.splitext(os.path.basename(path))[0]
         if name in sys.modules:
-            return sys.modules[name]
+            if _FROM_FILES.get(name) == path:
+                return sys.modules[name]
+            if name not in _FROM_FILES:  # a real module, e.g. a reference file called json.py
+                raise ImportError("%s: a module named %r is already imported (for example from the "
+                                  "standard library); rename the file" % (os.path.basename(path), name))
         folder = os.path.dirname(path)
         if folder not in sys.path:
             sys.path.append(folder)
@@ -58,6 +75,7 @@ def _load_module(target):
         except BaseException:
             sys.modules.pop(name, None)
             raise
+        _FROM_FILES[name] = path
         return module
     try:
         return importlib.import_module(target)
@@ -84,9 +102,9 @@ def _load_module(target):
 
 
 def _load(spec):
-    if ":" not in spec:
+    target, attr = _split_spec(spec)
+    if attr is None:
         return _load_module(spec)
-    target, attr = spec.rsplit(":", 1)
     obj = _load_module(target)
     for part in attr.split("."):
         obj = getattr(obj, part)
@@ -128,13 +146,18 @@ def _describe(obj, name):
         info["signature"] = _signature(obj)
         info["async"] = inspect.iscoroutinefunction(obj) or inspect.isasyncgenfunction(obj)
     elif kind == "class":
-        info["signature"] = _signature(obj)
+        # calling an Enum looks a member up; the signature inspect gives for that is not its own
+        info["signature"] = None if issubclass(obj, enum.Enum) else _signature(obj)
         members = {}
+        # what every exception has says nothing about this one, and differs between Python versions
+        inherited = dir(BaseException) if issubclass(obj, BaseException) else ()
         for attr in sorted(dir(obj)):
             if attr.startswith("_"):
                 continue
             try:
                 raw = inspect.getattr_static(obj, attr)
+                if attr in inherited and raw is inspect.getattr_static(BaseException, attr):
+                    continue
                 value = getattr(obj, attr)
             except Exception:  # noqa: BLE001
                 continue
@@ -314,7 +337,8 @@ def main():
                 obj = _load(spec)
                 key = len(loaded)
                 loaded[key] = obj
-                name = spec.rsplit(":", 1)[-1].split(".")[-1] if ":" in spec else spec
+                attr = _split_spec(spec)[1]
+                name = spec if attr is None else attr.split(".")[-1]
                 _send(("ok", (key, _describe(obj, name))))
             elif op == "attr":
                 key, name = message[1], message[2]

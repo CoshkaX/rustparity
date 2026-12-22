@@ -9,6 +9,8 @@ import types
 from pathlib import Path
 from typing import Callable
 
+from ._worker import _split_spec as split_spec  # the same rule in both processes
+
 
 _LOADED_FROM_FILES: set[str] = set()  # module names this process loaded from .py paths
 
@@ -79,9 +81,9 @@ def _import(target: str) -> types.ModuleType:
 
 
 def load_callable(spec: str) -> Callable:
-    if ":" not in spec:
+    target, attr = split_spec(spec)
+    if attr is None:
         raise ValueError(f"{spec!r} must look like module:function or file.py:function")
-    target, attr = spec.rsplit(":", 1)
     obj: object = load_module(target)
     for part in attr.split("."):
         obj = getattr(obj, part)
