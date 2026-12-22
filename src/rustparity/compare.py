@@ -9,6 +9,7 @@ from __future__ import annotations
 import array
 import collections
 import dataclasses
+import datetime
 import decimal
 import fractions
 import io
@@ -102,10 +103,7 @@ def normalize(x: Any) -> Any:
         if name.endswith("Scalar"):
             return x.as_py()
     if np is not None and isinstance(x, np.generic):
-        item = x.item()
-        if isinstance(x, _NP_TIMES) and isinstance(item, int):
-            return np.asarray(x)  # nanoseconds: a time, not the number of them
-        return item
+        return x if isinstance(x, _NP_TIMES) else x.item()
     return x
 
 
@@ -132,6 +130,8 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
 def _strict_keys(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
     """Equal sets, or dicts with equal keys: 1, 1.0 and True are one key to Python, but a bool never
     matches a number, and under strict_types no type matches another."""
+    if not tol.equal_nan and any(map(_has_nan, e)):
+        return Difference(path, "NaN mismatch", e, a)  # the same NaN object: equal to Python
     if not tol.strict_types and 0 not in e and 1 not in e:
         return None  # only these two equal a bool
     others = {k: k for k in a}
@@ -147,6 +147,35 @@ _SEQUENCES = (list, tuple, collections.deque)  # compared item by item
 
 _GUARDING = 0  # > 0 while some thread compares with the container cycle check on
 _GUARD_LOCK = threading.Lock()
+
+
+def _compare_times(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
+    """np.datetime64 / timedelta64 scalars, with each other or with datetime and pandas values.
+    (Not through .item(): that gives a datetime for microseconds, but an int for nanoseconds.)"""
+    if isinstance(e, np.ndarray) or isinstance(a, np.ndarray):
+        return _compare_arrays(np.asarray(e), np.asarray(a), tol, path)
+    x, y = _np_time(e), _np_time(a)
+    if x is None or y is None or x.dtype.kind != y.dtype.kind:
+        return Difference(path, f"{type(e).__name__} vs {type(a).__name__} not equal", e, a)
+    if tol.strict_types and isinstance(e, _NP_TIMES) and isinstance(a, _NP_TIMES) and e.dtype != a.dtype:
+        return Difference(path, f"dtype {e.dtype} vs {a.dtype}", e, a)
+    if np.isnat(x) or np.isnat(y):
+        return None if np.isnat(x) and np.isnat(y) and tol.equal_nan else Difference(path, "NaT mismatch", e, a)
+    return None if x == y else Difference(path, f"{type(e).__name__} mismatch", e, a)
+
+
+def _np_time(x: Any) -> Any:
+    """A time as a numpy scalar; None for anything else and for times with a time zone."""
+    if isinstance(x, _NP_TIMES):
+        return x
+    if getattr(x, "tzinfo", None) is not None:
+        return None
+    for name in ("to_datetime64", "to_timedelta64"):  # pandas, which has nanoseconds
+        if hasattr(x, name):
+            return getattr(x, name)()
+    if isinstance(x, datetime.date):  # datetimes too
+        return np.datetime64(x)
+    return np.timedelta64(x) if isinstance(x, datetime.timedelta) else None
 
 
 def _arrow_type(x: Any) -> Any:
@@ -177,9 +206,8 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
     if type(expected) in _PLAIN and type(actual) in _PLAIN:
         e, a = expected, actual
     else:
-        if isinstance(expected, _NP_TIMES) and isinstance(actual, _NP_TIMES):
-            # .item() gives an int for nanoseconds and a datetime for microseconds
-            expected, actual = np.asarray(expected), np.asarray(actual)
+        if isinstance(expected, _NP_TIMES) or isinstance(actual, _NP_TIMES):
+            return _compare_times(expected, actual, tol, path)
         e, a = _unwrap(normalize(expected)), _unwrap(normalize(actual))
         if type(e) is type(a) and type(e).__name__ in ("NAType", "NaTType"):  # pandas' missing values
             return None if tol.equal_nan else Difference(path, "missing value (equal_nan=False)", e, a)
@@ -273,6 +301,10 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
         if type(e) is not type(a) and (tol.strict_types or e_fields != a_fields):
             return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
         for name in e_fields:  # field by field, so tolerances and NaN rules apply inside
+            if hasattr(e, name) != hasattr(a, name):
+                return Difference(f"{path}.{name}", "only one side has set this field", e, a)
+            if not hasattr(e, name):
+                continue  # field(init=False) that neither side has set
             d = _compare(getattr(e, name), getattr(a, name), tol, f"{path}.{name}")
             if d:
                 return d
@@ -715,10 +747,22 @@ def _compare_arrays_quietly(e: Any, a: Any, tol: Tolerance, path: str) -> Differ
 
     if e.dtype.names and e.dtype.names == a.dtype.names:  # structured: field by field
         for name in e.dtype.names:
-            d = _compare_arrays(np.asarray(e[name]), np.asarray(a[name]), tol, f"{path}[{name!r}]")
+            d = _compare_arrays(e[name], a[name], tol, f"{path}[{name!r}]")
             if d:
                 return d
         return None
+
+    if e.dtype.names or a.dtype.names:
+        return Difference(path, f"dtype {e.dtype} vs {a.dtype}", e, a)
+
+    if isinstance(e, np.ma.MaskedArray) or isinstance(a, np.ma.MaskedArray):
+        e_mask, a_mask = np.ma.getmaskarray(e), np.ma.getmaskarray(a)
+        d = _compare_arrays(e_mask, a_mask, tol, f"{path}.mask")
+        if d:
+            return d
+        e, a = np.array(np.ma.getdata(e)), np.array(np.ma.getdata(a))  # copies
+        for x in (e, a):
+            x[e_mask] = np.zeros(1, x.dtype)[0]  # what is behind the mask does not count
 
     if (e.dtype.kind in "mM") != (a.dtype.kind in "mM") and "O" not in (e.dtype.kind, a.dtype.kind):
         return Difference(path, f"dtype {e.dtype} vs {a.dtype}", e, a) if e.size else None  # a time, a number
@@ -764,6 +808,10 @@ def _compare_arrays_quietly(e: Any, a: Any, tol: Tolerance, path: str) -> Differ
             close = np.zeros(e.shape, bool) if is_object else np.full(e.shape, bool(np.array_equal(e, a)))
         if tol.equal_nan and e.dtype.kind in "mM" and a.dtype.kind in "mM":
             close = close | (np.isnat(e) & np.isnat(a))
+    if e.dtype.kind == "O" or a.dtype.kind == "O":
+        # == calls 1, 1.0 and True the same, and 0.0 and -0.0; the rules for single values do not always
+        same = (not tol.strict_types and type(x) is type(y) for x, y in zip(e.flat, a.flat))
+        close = np.array(np.asarray(close) & np.fromiter(same, bool, e.size).reshape(e.shape))
     if not close.all() and (e.dtype.kind == "O" or a.dtype.kind == "O"):
         # object arrays (e.g. pandas columns holding None / NaN / strings): compare the
         # differing elements one by one with the normal rules

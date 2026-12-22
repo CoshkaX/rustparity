@@ -87,6 +87,7 @@ class _Recorder:
         self.written = 0
         self.failed = 0
         self._warned = False
+        self._checked = False  # the file is known to be a recording
 
     def save(self, args: tuple, kwargs: dict) -> None:
         """Append one call. Never raises: recording must not break the program."""
@@ -113,19 +114,32 @@ class _Recorder:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not self.path.exists():
             self._create()
+        elif not self._checked:
+            # never add pickles to some other file whose name was given by mistake
+            with open(self.path, "rb") as f:
+                start = f.read(len(MAGIC))
+            if not start:
+                with open(self.path, "ab") as f:
+                    f.write(self._header())
+            elif start != MAGIC:
+                raise ValueError("the file exists and is not a rustparity call recording")
+        self._checked = True
         # one write per call keeps records from different threads or processes whole
         with open(self.path, "ab") as f, _exclusive(f):
             f.write(blob)
             f.flush()
 
+    def _header(self) -> bytes:
+        return MAGIC + pickle.dumps({"format": FORMAT, "version": VERSION, "function": self.function,
+                                     "created": datetime.now(timezone.utc).isoformat(timespec="seconds")},
+                                    protocol=pickle.HIGHEST_PROTOCOL)
+
     def _create(self) -> None:
         """Create the file with its header in one step, so another process appending at the same
         moment can never put a record before the header."""
-        header = pickle.dumps({"format": FORMAT, "version": VERSION, "function": self.function,
-                               "created": datetime.now(timezone.utc).isoformat(timespec="seconds")},
-                              protocol=pickle.HIGHEST_PROTOCOL)
+        header = self._header()
         tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_bytes(MAGIC + header)
+        tmp.write_bytes(header)
         try:
             os.link(tmp, self.path)  # fails if the file exists: someone else created it first
         except FileExistsError:
@@ -137,7 +151,7 @@ class _Recorder:
                 pass
             else:
                 with os.fdopen(fd, "wb") as f:
-                    f.write(MAGIC + header)
+                    f.write(header)
         finally:
             tmp.unlink(missing_ok=True)
 

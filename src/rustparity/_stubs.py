@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import builtins
 import collections.abc
+import copy
 import functools
 import importlib
 import importlib.util
@@ -19,7 +20,7 @@ import sys
 import typing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 _MISSING = object()
 
@@ -109,7 +110,7 @@ class _LazyNames(dict):
         self.package = (getattr(runtime_module, "__package__", None)
                         or getattr(runtime_module, "__name__", None))
         self.bindings: dict[str, ast.stmt] = {}
-        for node in tree.body:  # the last binding of a name wins, as when a module runs
+        for node in _statements(tree.body):  # the last binding of a name wins, as when a module runs
             for name in _bound_names(node):
                 self.bindings[name] = node
         self.resolving: set[str] = set()
@@ -177,6 +178,54 @@ class _LazyNames(dict):
         return _UNRESOLVED
 
 
+def _statements(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """The statements of a stub that count here: the branch of ``if sys.version_info >= ...`` or
+    ``if TYPE_CHECKING:`` that type checkers would take (both when that can't be told)."""
+    for node in body:
+        if isinstance(node, ast.If):
+            try:
+                taken = eval(compile(ast.Expression(node.test), "<stub>", "eval"),  # noqa: S307
+                             {"__builtins__": {}, "sys": sys, "typing": _Checking, "TYPE_CHECKING": True})
+            except Exception:  # noqa: BLE001
+                yield from _statements(node.orelse)
+                taken = True
+            yield from _statements(node.body if taken else node.orelse)
+        elif isinstance(node, ast.Try):
+            for part in (*(h.body for h in node.handlers), node.orelse, node.body):
+                yield from _statements(part)  # the names of the `try` body win
+        else:
+            yield node
+
+
+class _Checking:
+    TYPE_CHECKING = True
+
+
+class _Unquote(ast.NodeTransformer):
+    """Quoted parts of an annotation as expressions: ``list["Item"]`` -> ``list[Item]``."""
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
+        name = node.value.attr if isinstance(node.value, ast.Attribute) else getattr(node.value, "id", "")
+        if name == "Literal":
+            return node  # its strings are values
+        if name == "Annotated" and isinstance(node.slice, ast.Tuple) and node.slice.elts:
+            node.slice.elts[0] = self.visit(node.slice.elts[0])
+            return node
+        node.slice = self.visit(node.slice)
+        return node
+
+    def visit_Call(self, node: ast.Call) -> ast.expr:
+        return node  # TypeVar("T"): not an annotation
+
+    def visit_Constant(self, node: ast.Constant) -> ast.expr:
+        if isinstance(node.value, str):
+            try:
+                return self.visit(ast.parse(node.value.strip(), mode="eval").body)
+            except SyntaxError:
+                return node
+        return node
+
+
 _UNRESOLVED = object()
 _BUILTINS = {"__builtins__": builtins}
 
@@ -201,11 +250,11 @@ def _find_def(tree: ast.Module, qualname: str) -> list[ast.FunctionDef | ast.Asy
     *owners, name = qualname.split(".")
     body = tree.body
     for owner in owners:
-        cls = next((n for n in body if isinstance(n, ast.ClassDef) and n.name == owner), None)
+        cls = next((n for n in _statements(body) if isinstance(n, ast.ClassDef) and n.name == owner), None)
         if cls is None:
             return []
         body = cls.body
-    return [n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
+    return [n for n in _statements(body) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
 
 
 def _is_overload(node: ast.AST) -> bool:
@@ -304,6 +353,8 @@ def _eval(annotation: ast.expr | None, ns: _LazyNames, path: Path) -> Any:
             expr = ast.parse(expr.value, mode="eval").body
         except SyntaxError:
             raise StubError(f"{path.name}: cannot parse the annotation {annotation.value!r}") from None
+    if any(isinstance(n, ast.Constant) and isinstance(n.value, str) for n in ast.walk(expr)):
+        expr = _Unquote().visit(copy.deepcopy(expr))  # a copy: parsed stubs are cached
     try:
         return ns._eval(expr)
     except Exception as exc:  # noqa: BLE001

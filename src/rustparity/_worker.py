@@ -316,7 +316,12 @@ def main():
     sys.stdout.flush()
     _STREAMS["out"] = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
-    _STREAMS["in"] = sys.stdin.buffer
+    # The same for input: a function that reads stdin finds it empty, instead of taking the messages.
+    _STREAMS["in"] = os.fdopen(os.dup(0), "rb")
+    empty = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+    sys.stdin = open(0, closefd=False)  # noqa: SIM115
     sys.stdout = sys.stderr
     loaded = {}
     while True:

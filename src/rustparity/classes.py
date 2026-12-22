@@ -91,9 +91,10 @@ def _plan(targets: list[Callable], stub: Any, provided: Iterable[str]) -> list:
         try:
             plan = _param_plan(target, stub, provided)
             probe = Generator(0)
-            for _, _, hint, _ in plan:  # a hint without a generator (an Enum, say) fails here, not mid-run
+            for _, _, hint, _ in plan:  # a hint without a generator (Callable, say) fails here, not mid-run
                 if hint is not _PROVIDED:
-                    probe.value(hint)
+                    for _ in range(5):  # set[list[int]] only fails once the set is not empty
+                        probe.value(hint)
             return plan
         except (GenerationError, ValueError) as exc:
             if first is None:
@@ -338,7 +339,7 @@ class _Runner:
                 continue
             if r_ok != i_ok:
                 bad = i_val if r_ok else r_val
-                return f"reading .{name} raised {type(bad).__name__} only in {'impl' if r_ok else 'ref'}: {bad}"
+                return f"reading .{name} raised {type(bad).__name__} only in {'impl' if r_ok else 'ref'}: {message(bad)}"
             try:
                 d = compare(r_val, i_val, self.tol, f"$.{name}")
             except Exception as exc:  # noqa: BLE001

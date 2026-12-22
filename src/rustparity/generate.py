@@ -134,6 +134,8 @@ class GenConfig:
             lo, hi = getattr(self, name)
             if not lo <= hi:
                 raise ValueError(f"{name} must be (low, high) with low <= high (got {(lo, hi)!r})")
+            if name == "float_range" and not (math.isfinite(lo) and math.isfinite(hi)):
+                raise ValueError(f"float_range must be finite (got {(lo, hi)!r}); special_floats adds inf and nan")
 
 
 _MAX_DATACLASS_DEPTH = 20
@@ -216,7 +218,10 @@ class Generator:
                 pool = [v for v in pool if not math.isfinite(v) or lo <= v <= hi]
                 if pool:
                     return r.choice(pool)
-            return r.uniform(*cfg.float_range)
+            lo, hi = cfg.float_range
+            if math.isinf(hi - lo):  # nearly every float: the width itself does not fit in one
+                return 2 * r.uniform(lo / 2, hi / 2)
+            return r.uniform(lo, hi)
         if hint is str:
             n = self._length()
             return "".join(r.choice(_ALPHABET) for _ in range(n))
@@ -510,7 +515,13 @@ class Generator:
             raise GenerationError(f"no generator for arrays of {np.dtype(dtype)}; pass explicit inputs")
         lo, hi = self.cfg.float_range
         biggest = float(np.finfo(dtype).max)  # e.g. 65504 for float16: stay finite
-        arr = g.uniform(max(lo, -biggest), min(hi, biggest), size=n).astype(dtype)
+        lo, hi = max(lo, -biggest), min(hi, biggest)
+        if lo > hi:
+            raise GenerationError(f"float_range {self.cfg.float_range} does not overlap the range of {np.dtype(dtype)}")
+        if math.isinf(hi - lo):
+            arr = (2 * g.uniform(lo / 2, hi / 2, size=n)).astype(dtype)
+        else:
+            arr = g.uniform(lo, hi, size=n).astype(dtype)
         if self.cfg.special_floats and n and self._edge():
             arr[g.integers(0, n)] = self.rng.choice([np.inf, -np.inf, np.nan, -0.0])
         return arr
