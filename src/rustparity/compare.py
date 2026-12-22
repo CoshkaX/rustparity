@@ -629,11 +629,12 @@ def _compare_nan_keyed(e: dict, a: dict, tol: Tolerance, path: str) -> Any:
 
 def _sets_match(xs: list, ys: list, tol: Tolerance) -> bool:
     if all(_plain_real(v) for v in xs + ys):
-        # numbers: pair NaNs with NaNs and the rest in sorted order (fast, and exact for a line)
+        # numbers: pair NaNs with NaNs and the rest in sorted order (fast, and exact for a line),
+        # sorted as Python numbers because np.float32(1) < 1e308 overflows
         x_nan, y_nan = [v for v in xs if _is_nan(v)], [v for v in ys if _is_nan(v)]
         if len(x_nan) != len(y_nan) or (x_nan and not tol.equal_nan):
             return False
-        xs, ys = sorted(v for v in xs if not _is_nan(v)), sorted(v for v in ys if not _is_nan(v))
+        xs, ys = (sorted((v for v in side if not _is_nan(v)), key=normalize) for side in (xs, ys))
         return all(_compare(x, y, tol) is None for x, y in zip(xs, ys))
     if len(xs) <= 300:
         return _perfect_matching(xs, ys, tol)

@@ -44,6 +44,15 @@ def test_types_inside_object_arrays():
     assert compare(np.array(None), np.array(None)) is None and compare(np.array(None), np.array(1, object)) is not None
 
 
+def test_sets_of_numbers_of_different_sizes(recwarn):
+    np = pytest.importorskip("numpy")
+    with np.errstate(all="raise"):
+        assert compare({np.float32(1.5), 1e308, 0.3}, {np.float32(1.5), 1e308, 0.1 + 0.2}) is None
+        assert compare({np.float32(1.5), 1e308}, {np.float32(2.5), 1e308}) is not None
+        assert compare({np.float32(1.5), 1e308, 0.3}, {np.float32(1.5), 1e308, 0.1 + 0.2}, STRICT) is None
+    assert not recwarn.list
+
+
 def test_numpy_times_with_other_values():
     np = pytest.importorskip("numpy")
     ns, nat, delta = np.datetime64(0, "ns"), np.datetime64("NaT", "ns"), np.timedelta64(1000, "ns")
