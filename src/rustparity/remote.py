@@ -208,7 +208,7 @@ def _rebuild(value: Any, seen: dict[int, Any] | None = None) -> Any:
         seen = {}
     if id(value) in seen:
         return seen[id(value)]
-    if type(value) is tuple and len(value) == 5 and value[0] == "__rp_obj__":
+    if type(value) is tuple and len(value) == 5 and type(value[0]) is str and value[0] == "__rp_obj__":
         _, module, qualname, fields, text = value
         cls = _stand_in_class(module, qualname)
         obj = cls.__new__(cls)

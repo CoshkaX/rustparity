@@ -13,6 +13,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
+      - run: pip install pandas polars pyarrow
+        if: matrix.python == '3.13'
       - run: pytest -q
   other-systems:
     # paths, pipes, encodings and process exit codes differ from Linux

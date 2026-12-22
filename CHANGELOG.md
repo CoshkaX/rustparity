@@ -18,8 +18,8 @@
 - Windows: `api_diff` and `in_python` took the `C` of `C:\folder\file.py` for a module name, and programs recording to one file at the same moment lost calls. The tests now also run on Windows and macOS.
 - Results, inputs or errors that can't be written as text (an int of more than 4300 digits, a `repr()` or `str()` that raises, lone surrogates in a log) stopped the run instead of being reported.
 - A bool no longer equals 0 or 1 as a set element, dict key or in a numpy array (a mask against 0s and 1s), as documented and as for single values.
-- NaN inside a tuple used as a dict key matches like a NaN key. `pandas.NA`, `NaT` and `Index`, and Arrow arrays, scalars and tables are compared with the same rules as other data. Data frames whose column names look the same (`1` and `"1"`) or repeat are compared column by column; one of them was skipped.
-- `in_python`: two files with the same name in different folders gave the functions of the first one. Objects that hold a function or lambda differed from the local ones.
+- NaN inside a tuple used as a dict key, and `Decimal` and complex NaN keys, match like a float NaN key. `pandas.NA`, `NaT` and `Index`, and Arrow arrays, scalars and tables are compared with the same rules as other data. Data frames whose column names look the same (`1` and `"1"`) or repeat are compared column by column; one of them was skipped.
+- `in_python`: a result of exactly five items that starts with a numpy array could not be loaded. Two files with the same name in different folders gave the functions of the first one. Objects that hold a function or lambda differed from the local ones.
 - `api_diff` leaves out the methods every exception has, `Enum` constructors and names the port imports from the standard library; the first two differ between Python versions.
 - A `.py` file that fails to load no longer stays behind half loaded.
 - Shrinking keeps the type of enum members, numpy scalars, `Counter`, `OrderedDict` and `defaultdict` (an `IntEnum` member was replaced by a plain `int`), and also shrinks `bytearray`, `deque`, `range`, `BytesIO` and `StringIO`.

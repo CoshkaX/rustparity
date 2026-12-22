@@ -1,5 +1,6 @@
 """0.6.4, third sweep: values that can't be shown, Windows paths, frames, what the README promises."""
 
+import decimal
 import json
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 from rustparity import Case, Tolerance, api_diff, check, compare, in_python, load_calls, record
 from rustparity._loading import load_callable, load_module, split_spec
 from rustparity._text import message, show
+from rustparity.generate import fingerprint
 
 NAN = float("nan")
 STRICT = Tolerance(strict_types=True)
@@ -90,6 +92,7 @@ def test_callable_attributes_of_another_process(tmp_path, monkeypatch):
     import rp064_res
     make = in_python(sys.executable, "rp064_res:make")
     assert check(make, rp064_res.make, n=5, bench=False).ok
+    assert check(rp064_res.make, make, n=5, bench=False).ok
     assert not check(make, rp064_res.other, n=5, bench=False).ok
 
 
@@ -122,6 +125,10 @@ def test_nan_inside_tuple_keys():
     assert compare(d(1), d(1)) is None and compare(d(0.3), d(0.1 + 0.2)) is None
     assert compare(d(1), d(2)) is not None and compare(d(1), d(1, k=2)) is not None
     assert compare(d(1), d(1), Tolerance(equal_nan=False)) is not None
+    for make in (lambda: decimal.Decimal("NaN"), lambda: complex(float("nan"), 1)):
+        assert compare({make(): 1, 2: 3}, {make(): 1, 2: 3}) is None and compare({make(): 1}, {make(): 2}) is not None
+        assert compare({make(), 1}, {make(), 1}) is None
+    assert compare({complex(NAN, 1): 1}, {complex(NAN, 2): 1}) is not None
 
 
 def test_numpy_errors_of_the_caller():
@@ -174,3 +181,52 @@ def test_enum_arguments_survive_a_call_in_the_other_process(tmp_path, monkeypatc
     import rp064_enum
     assert check(in_python(sys.executable, "rp064_enum:f"), rp064_enum.f, n=20, bench=False).ok
     assert rp064_enum.C.A.value == 1 and rp064_enum.C.A.name == "A"
+
+
+# ---- gaps that mutation testing showed ----
+
+def test_unknown_exception_mode():
+    with pytest.raises(ValueError, match="'type', 'any' or 'message'"):
+        check(abs, abs, [1], exceptions="bogus")
+
+
+def test_equality_that_raises_is_reported_as_such():
+    class BadEq:
+        def __eq__(self, other):
+            raise RuntimeError("no eq")
+    assert compare(BadEq(), BadEq()).reason == "not comparable (no eq)"
+
+
+def test_fingerprints_tell_inputs_apart():
+    assert fingerprint({"a": 1}) != fingerprint({"a": 2}) and fingerprint({"a": [1]}) == fingerprint({"a": [1]})
+    assert fingerprint([1]) != fingerprint((1,)) and fingerprint(1) != fingerprint(True)
+
+
+def test_a_log_with_text_that_utf8_cannot_hold(tmp_path):
+    r = check(fails(ValueError("a\ud800")), abs, [1], bench=False, log_dir=tmp_path)
+    assert "a\ud800" in json.loads(Path(r.log_path).read_text(encoding="utf-8"))["failures"][0]["detail"]
+
+
+def test_nanoseconds_and_arrays():
+    np = pytest.importorskip("numpy")
+    ns = np.datetime64(1, "ns")
+    assert compare(ns, np.array(ns)) is None and compare(np.array(ns), ns) is None
+    assert compare(np.array([ns]), np.array([1])) is not None
+
+
+def test_polars():
+    pl = pytest.importorskip("polars")
+    a = pl.DataFrame({"x": [0.3, None], "y": [[1], [2]]})
+    assert compare(a, pl.DataFrame({"x": [0.1 + 0.2, None], "y": [[1], [2]]})) is None
+    assert compare(a, pl.DataFrame({"x": [0.3, 1.0], "y": [[1], [2]]})) is not None
+    assert compare(a, pl.DataFrame({"x": [0.3, None], "y": [[1], [3]]})) is not None
+
+
+def test_five_arrays_from_the_other_process(tmp_path):
+    # results come back with 5-tuples as stand-ins for objects, told apart by their first item
+    np = pytest.importorskip("numpy")
+    (tmp_path / "rp064_five.py").write_text("def same(x): return x\n")
+    same = in_python(sys.executable, f"{tmp_path / 'rp064_five.py'}:same")
+    for size in (0, 1, 3):
+        five = tuple(np.zeros(size) for _ in range(5))
+        assert compare(same(five), five) is None

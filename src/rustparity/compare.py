@@ -524,7 +524,11 @@ def _compare_iterated(e: Any, a: Any, tol: Tolerance, path: str) -> Difference |
 
 def _is_nan(x: Any) -> bool:
     floating = (float, np.floating) if np is not None else float
-    return isinstance(x, floating) and math.isnan(x)
+    if isinstance(x, floating):
+        return math.isnan(x)
+    if isinstance(x, decimal.Decimal):
+        return x.is_nan()
+    return isinstance(x, complex) and (math.isnan(x.real) or math.isnan(x.imag))
 
 
 def _has_nan(key: Any) -> bool:
@@ -547,7 +551,7 @@ def _compare_nan_keyed(e: dict, a: dict, tol: Tolerance, path: str) -> Any:
         return _NOT_NAN_KEYS
     if {k for k in e if not _has_nan(k)} != {k for k in a if not _has_nan(k)}:
         return _NOT_NAN_KEYS
-    if any(isinstance(k, tuple) for k in e_nan + a_nan):  # (nan, 1): the rest of the key counts too
+    if any(isinstance(k, (tuple, complex)) for k in e_nan + a_nan):  # (nan, 1): the rest of the key counts too
         exact = dataclasses.replace(tol, rtol=0.0, atol=0.0)
         if len(e_nan) > 300 or not _perfect_matching(e_nan, a_nan, exact):
             return _NOT_NAN_KEYS
@@ -559,7 +563,7 @@ def _compare_nan_keyed(e: dict, a: dict, tol: Tolerance, path: str) -> Any:
             d = _compare(e[k], a[k], tol, f"{path}[{_short(k, 100)}]")
             if d:
                 return d
-    if any(isinstance(k, tuple) for k in e_nan):
+    if any(isinstance(k, (tuple, complex)) for k in e_nan):
         return None
     e_vals, a_vals = [e[k] for k in e_nan], [a[k] for k in a_nan]
     if len(e_vals) == 1:
