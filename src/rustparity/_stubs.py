@@ -109,25 +109,26 @@ class _LazyNames(dict):
         self.stub, self.runtime_module = stub, runtime_module
         self.package = (getattr(runtime_module, "__package__", None)
                         or getattr(runtime_module, "__name__", None))
-        self.bindings: dict[str, ast.stmt] = {}
+        self.bindings: dict[str, list[ast.stmt]] = {}
         for node in _statements(tree.body):  # the last binding of a name wins, as when a module runs
             for name in _bound_names(node):
-                self.bindings[name] = node
+                self.bindings.setdefault(name, []).append(node)
         self.resolving: set[str] = set()
 
     def __missing__(self, name: str) -> Any:
-        node = self.bindings.get(name)
-        if node is not None and name not in self.resolving:
-            self.resolving.add(name)
-            try:
-                value = self._resolve(name, node)
-            except Exception:  # noqa: BLE001 - fall back to the defaults below
-                value = _UNRESOLVED
-            finally:
-                self.resolving.discard(name)
-            if value is not _UNRESOLVED:
-                self[name] = value
-                return value
+        if name in self.bindings and name not in self.resolving:
+            # the last binding that works: `try: from a import X / except ImportError: X = int`
+            for node in reversed(self.bindings[name]):
+                self.resolving.add(name)
+                try:
+                    value = self._resolve(name, node)
+                except Exception:  # noqa: BLE001 - fall back to the defaults below
+                    value = _UNRESOLVED
+                finally:
+                    self.resolving.discard(name)
+                if value is not _UNRESOLVED:
+                    self[name] = value
+                    return value
         if name == "typing":
             return typing
         if name in typing.__all__:
@@ -354,7 +355,10 @@ def _eval(annotation: ast.expr | None, ns: _LazyNames, path: Path) -> Any:
         except SyntaxError:
             raise StubError(f"{path.name}: cannot parse the annotation {annotation.value!r}") from None
     if any(isinstance(n, ast.Constant) and isinstance(n.value, str) for n in ast.walk(expr)):
-        expr = _Unquote().visit(copy.deepcopy(expr))  # a copy: parsed stubs are cached
+        try:
+            return ns._eval(_Unquote().visit(copy.deepcopy(expr)))  # a copy: parsed stubs are cached
+        except Exception:  # noqa: BLE001 - a string that is not a quoted type, e.g. np.dtype["f8"]
+            pass
     try:
         return ns._eval(expr)
     except Exception as exc:  # noqa: BLE001

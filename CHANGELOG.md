@@ -22,6 +22,7 @@
 - `in_python`: a result of exactly five items that starts with a numpy array could not be loaded. Two files with the same name in different folders gave the functions of the first one. Objects that hold a function or lambda differed from the local ones.
 - `in_python`: a function that reads stdin (`input()`) took the messages between the two processes, and the run never ended. It now finds stdin empty.
 - Masked numpy arrays of floats matched when only their masks differed. In object arrays, 1 and True (and 1 and 1.0 with `strict_types`) are told apart. `equal_nan=False` also applies to set elements and dict keys.
+- A port's object that stores what the reference computes with a `@property` (or the other way round) is compared by value instead of reported as "fields differ", and a `#[pyo3(get)]` field that only the port has is an addition: `uuid_utils.uuid5` now matches `uuid.uuid5`.
 - `.pyi` stubs: definitions inside `if sys.version_info >= ...`, `if TYPE_CHECKING:` and `try:` blocks are read, and quoted parts of an annotation (`list["int"]`) are understood.
 - `record` never adds to an existing file that is not a recording, and uses an empty one.
 - `GenConfig(float_range=...)` wider than the largest float gave `inf` or an error; infinite limits are rejected.

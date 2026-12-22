@@ -59,6 +59,13 @@ def test_numpy_times_with_other_values():
     assert compare(np.datetime64(1, "s"), np.datetime64(1000, "ms"), STRICT) is not None
 
 
+def test_numpy_times_with_pandas():
+    np, pd = pytest.importorskip("numpy"), pytest.importorskip("pandas")
+    assert compare(pd.Timestamp(5), np.datetime64(5, "ns")) is None  # nanoseconds
+    assert compare(pd.Timestamp(5), np.datetime64(6, "ns")) is not None
+    assert compare(np.timedelta64(5, "ns"), pd.Timedelta(5)) is None and compare(pd.NaT, np.datetime64("NaT")) is None
+
+
 def test_structured_arrays_with_other_fields():
     np = pytest.importorskip("numpy")
     a = np.array([(1,)], dtype=[("a", "i4")])
@@ -101,7 +108,7 @@ def test_float_ranges_wider_than_a_float():
 def test_stub_blocks_and_quotes(tmp_path, monkeypatch):
     (tmp_path / "rp064_stub.py").write_text(
         "def cond(a): return a\ndef tc(a): return a\ndef quoted(a): return a\ndef lit(a): return a\n"
-        "def fallback(a): return a\n"
+        "def fallback(a): return a\ndef tried(a): return a\ndef text(a): return a\n"
         "class Tok:\n    def __init__(self, n): self.n = n\n    def add(self, x): self.n += x\n")
     (tmp_path / "rp064_stub.pyi").write_text(
         "import sys, typing\nfrom typing import TYPE_CHECKING, Annotated, Literal\n"
@@ -109,7 +116,8 @@ def test_stub_blocks_and_quotes(tmp_path, monkeypatch):
         "if sys.version_info >= (3, 8):\n    def cond(a: int) -> int: ...\n"
         "else:\n    def cond(a: str) -> str: ...\n"
         "try:\n    from no_such_module import Num\nexcept ImportError:\n    Num = int\n"
-        "def tc(a: M[str, int]) -> int: ...\n"
+        "def tc(a: M[str, int]) -> int: ...\ndef tried(a: Num) -> int: ...\n"
+        "def text(a: Annotated[int, 'x']) -> int: ...\n"
         "def quoted(a: \"list['int']\") -> int: ...\n"
         "def lit(a: Annotated[Literal['int', 'x'], 'doc']) -> int: ...\n"
         "class Tok:\n    def __init__(self, n: int) -> None: ...\n"
@@ -120,6 +128,7 @@ def test_stub_blocks_and_quotes(tmp_path, monkeypatch):
     def first(fn):
         return [c.args[0] for c in cases_from_signature(fn, 30)]
     assert all(type(x) is int for x in first(m.cond)) and all(type(x) is dict for x in first(m.tc))
+    assert all(type(x) is int for x in first(m.tried) + first(m.text))
     assert all(type(y) is int for x in first(m.quoted) for y in x) and set(first(m.lit)) == {"int", "x"}
     r = check_class(m.Tok, m.Tok, n=3, bench=False)
     assert r.ok and not r.notes
@@ -194,3 +203,28 @@ def test_state_that_cannot_be_read_or_shown():
     r = check_class(A, B, n=1, bench=False)
     assert not r.ok and "raised Broken only in impl" in str(r)
     assert not check(lambda x: Broken(), lambda x: 1, [1], bench=False).ok
+
+
+def test_a_port_that_stores_what_the_reference_computes():
+    # uuid.UUID stores `int` and computes `hex`; uuid_utils' UUID has a getter for each
+    class Stored:
+        def __init__(self, x, double):
+            self.x, self.double = x, double
+
+    class Computed:
+        def __init__(self, x):
+            self.x = x
+
+        @property
+        def double(self):
+            return self.x * 2
+    Stored.__name__ = Computed.__name__ = "Thing"
+    for a, b in ((Computed(0.3), Stored(0.1 + 0.2, 0.6)), (Stored(0.3, 0.6), Computed(0.3))):
+        assert compare(a, b) is None
+    assert compare(Computed(1), Stored(1, 3)).path == "$.double"
+
+    class Less:
+        def __init__(self, x):
+            self.x = x
+    Less.__name__ = "Thing"
+    assert "fields differ" in compare(Stored(1, 2), Less(1)).reason

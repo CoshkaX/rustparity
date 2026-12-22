@@ -399,8 +399,17 @@ def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
             e_fields = [n for n in e_fields if n in a_fields or not callable(getattr(e, n, None))]
     if not e_fields and not a_fields:
         return _NOT_PORTED
-    if e_fields and a_fields and set(e_fields) != set(a_fields):
-        return Difference(path, f"{type(e).__name__} fields differ", sorted(e_fields), sorted(a_fields))
+    names = e_fields or a_fields
+    one_sided = set(e_fields) ^ set(a_fields) if e_fields and a_fields else set()
+    if one_sided:
+        # what one class stores can be a @property of the other (uuid.UUID stores `int` and computes
+        # `hex`; a Rust port has a getter for each), so it counts as a field when both can read it.
+        # A getter that only the port has is an addition, which a port may make.
+        a_fields = [n for n in a_fields if n in e_fields or _readable(e, n) or not _is_getter(a, n)]
+        one_sided = set(e_fields) ^ set(a_fields)
+        if not all(_readable(a if n in e_fields else e, n) for n in one_sided):
+            return Difference(path, f"{type(e).__name__} fields differ", sorted(e_fields), sorted(a_fields))
+        names = [*e_fields, *(n for n in a_fields if n not in e_fields)]
     pair = (id(e), id(a))
     active = _ACTIVE_PAIRS.__dict__.setdefault("pairs", set())
     if pair in active:
@@ -408,14 +417,14 @@ def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
     # Stored attributes are finite and their cycles are caught above. A computed field (a
     # #[pyo3(get)] getter) can return a new object of the same class on every read, forever,
     # so only nesting through computed fields is limited.
-    computed = any(_is_getter(x, n) for x, names in ((e, e_fields), (a, a_fields)) for n in names)
+    computed = bool(one_sided) or any(_is_getter(x, n) for x, names in ((e, e_fields), (a, a_fields)) for n in names)
     depth = getattr(_PORTED_DEPTH, "value", 0)
     if computed and depth >= 16:
         return Difference(path, "objects nested too deeply to compare field by field", e, a)
     _PORTED_DEPTH.value = depth + (1 if computed else 0)
     active.add(pair)
     try:
-        for name in e_fields or a_fields:
+        for name in names:
             try:
                 ev, av = getattr(e, name), getattr(a, name)
             except Exception as exc:  # noqa: BLE001
@@ -471,6 +480,13 @@ def _is_heap_type(t: type) -> bool:
     """True for classes made at run time: Python classes and PyO3 / heap C classes, but not the
     interpreter's static types (generator, frame, function, module, ...)."""
     return bool(getattr(t, "__flags__", 0) & _HEAPTYPE)
+
+
+def _readable(x: Any, name: str) -> bool:
+    try:
+        return not callable(getattr(x, name))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _is_getter(x: Any, name: str) -> bool:
