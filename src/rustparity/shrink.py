@@ -15,7 +15,7 @@ import io
 import math
 from typing import Any, Callable, Iterator
 
-from .generate import Case
+from .generate import Case, fingerprint
 
 try:
     import numpy as np
@@ -172,7 +172,7 @@ def _same(a: Any, b: Any) -> bool:
     if np is not None and (isinstance(a, np.ndarray) or isinstance(b, np.ndarray)):
         return (isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and a.shape == b.shape
                 and a.dtype == b.dtype and bool(np.array_equal(a, b, equal_nan=a.dtype.kind in "fc")))
-    return type(a) is type(b) and repr(a) == repr(b)
+    return type(a) is type(b) and fingerprint(a) == fingerprint(b)
 
 
 def shrink_case(case: Case, still_fails: Callable[[Case], bool], max_steps: int = 500) -> Case:

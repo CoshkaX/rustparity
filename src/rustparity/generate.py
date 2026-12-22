@@ -19,6 +19,7 @@ import io
 import ipaddress
 import math
 import pathlib
+import pickle
 import random
 import sys
 import types
@@ -90,6 +91,24 @@ def show(value: Any) -> str:
         at = f" at {value.tell()}" if value.tell() else ""
         return f"{type(value).__name__}({value.getvalue()!r}){at}"
     return repr(value)
+
+
+def fingerprint(value: Any) -> Any:
+    """Something hashable that two inputs share only when they are the same input. Their repr()
+    does not do: arrays, tensors and data frames round their numbers in it and leave out the middle."""
+    if isinstance(value, Case):
+        return ("Case", fingerprint(value.args), fingerprint(value.kwargs))
+    if type(value) in (list, tuple):
+        return (type(value).__name__, tuple(fingerprint(v) for v in value))
+    if type(value) is dict:
+        return ("dict", tuple((fingerprint(k), fingerprint(v)) for k, v in value.items()))
+    module = type(value).__module__.split(".")[0]
+    if module in ("numpy", "pandas", "polars", "torch", "jax", "jaxlib", "cupy") or hasattr(value, "__dict__"):
+        try:
+            return (type(value).__name__, pickle.dumps(value))
+        except Exception:  # noqa: BLE001 - not picklable: repr has to do
+            pass
+    return show(value)
 
 
 @dataclass

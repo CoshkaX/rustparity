@@ -181,14 +181,32 @@ def main(argv: list[str] | None = None) -> int:
 
     rendered = {"text": lambda: str(report) + "\n", "markdown": report.to_markdown,
                 "json": lambda: report.to_json() + "\n"}[args.format]()
-    sys.stdout.write(rendered)
+    _write_stdout(rendered)
     if args.output:
-        Path(args.output).write_text(rendered, encoding="utf-8")
+        try:
+            Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.output).write_text(rendered, encoding="utf-8")
+        except OSError as exc:
+            print(f"error: cannot write the report to {args.output}: {exc}", file=sys.stderr)
+            return 2
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:  # inside GitHub Actions: add a table to the job summary page
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write(report.to_markdown() + "\n")
     return 0 if ok else 1
+
+
+def _write_stdout(text: str) -> None:
+    """Print the report also where the encoding lacks some of its characters: on Windows, output
+    sent to a file or a pipe uses the system code page (cp1254...), which has no emoji."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        text = text.encode(encoding, "backslashreplace").decode(encoding)
+    except LookupError:
+        pass
+    sys.stdout.write(text)
 
 
 def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:

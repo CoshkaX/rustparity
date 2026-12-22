@@ -6,6 +6,7 @@ importing them) torch / jax tensors, CuPy arrays, and pandas / polars frames and
 
 from __future__ import annotations
 
+import array
 import collections
 import dataclasses
 import decimal
@@ -26,6 +27,8 @@ try:  # numpy is optional at import time
     import numpy as np
 except ImportError:  # pragma: no cover
     np = None  # type: ignore[assignment]
+
+_NP_TIMES = (np.datetime64, np.timedelta64) if np is not None else ()
 
 
 @dataclass(frozen=True)
@@ -88,7 +91,10 @@ def normalize(x: Any) -> Any:
     if mod in ("pandas", "polars") and name == "Series":
         return np.asarray(x.to_numpy())
     if np is not None and isinstance(x, np.generic):
-        return x.item()
+        item = x.item()
+        if isinstance(x, _NP_TIMES) and isinstance(item, int):
+            return np.asarray(x)  # nanoseconds: a time, not the number of them
+        return item
     return x
 
 
@@ -112,14 +118,47 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
             _GUARDING -= 1
 
 
+def _strict_keys(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
+    """Equal sets, or dicts with equal keys, under strict_types: 1, 1.0 and True are one key to
+    Python, so look at the types too."""
+    others = {k: k for k in a}
+    for k in e:
+        if k is not others[k]:
+            d = _compare(k, others[k], tol, f"{path}[key {k!r}]")
+            if d:
+                return d
+    return None
+
+
 _SEQUENCES = (list, tuple, collections.deque)  # compared item by item
 
 _GUARDING = 0  # > 0 while some thread compares with the container cycle check on
 _GUARD_LOCK = threading.Lock()
 
 
+def _unwrap(x: Any) -> Any:
+    """Containers of the standard library that hold a dict or list -> that dict or list, so their
+    items are compared with the tolerances; with their own ``==`` they are not."""
+    if isinstance(x, (types.MappingProxyType, collections.UserDict, collections.ChainMap)):
+        return dict(x)
+    if isinstance(x, (collections.UserList, _DICT_VALUES, array.array)):
+        return list(x)
+    if isinstance(x, _DICT_ITEMS):
+        return dict(x)
+    return x
+
+
+_DICT_VALUES, _DICT_ITEMS = type({}.values()), type({}.items())
+
+
 def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held: bool = False) -> Difference | None:
-    e, a = normalize(expected), normalize(actual)
+    if np is not None and isinstance(expected, _NP_TIMES) and isinstance(actual, _NP_TIMES):
+        # .item() gives an int for nanoseconds and a datetime for microseconds
+        expected, actual = np.asarray(expected), np.asarray(actual)
+    e, a = _unwrap(normalize(expected)), _unwrap(normalize(actual))
+    if tol.strict_types and (e is not expected or a is not actual) and _unwrap(expected) is not expected \
+            and type(expected) is not type(actual):
+        return Difference(path, f"type {type(expected).__name__} vs {type(actual).__name__}", expected, actual)
 
     if isinstance(e, Iterated) or isinstance(a, Iterated):
         return _compare_iterated(e, a, tol, path)
@@ -166,6 +205,10 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
                 if d is not _NOT_NAN_KEYS:
                     return d
             return Difference(path, "dict keys differ", sorted(map(repr, e)), sorted(map(repr, a)))
+        if tol.strict_types:
+            d = _strict_keys(e, a, tol, path)
+            if d:
+                return d
         for k in e:
             d = _compare(e[k], a[k], tol, f"{path}[{k!r}]")
             if d:
@@ -187,7 +230,7 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
         if tol.strict_types and type(e) is not type(a):
             return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
         if e == a:
-            return None
+            return _strict_keys(e, a, tol, path) if tol.strict_types else None
         if len(e) == len(a):
             # Elements only one side has exactly (NaN != NaN, floats off by rounding, tuples holding
             # NaN, ...) are paired up with the normal rules; the match must be one-to-one.
@@ -213,6 +256,9 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
 
     if isinstance(e, (io.BytesIO, io.StringIO)) and isinstance(a, (io.BytesIO, io.StringIO)):
         return _compare_streams(e, a, tol, path)
+
+    if isinstance(e, types.SimpleNamespace) and isinstance(a, types.SimpleNamespace):
+        return _compare(vars(e), vars(a), tol, path)
 
     if isinstance(e, BaseException) and isinstance(a, BaseException):
         # exception objects returned as values (a validator's list of errors) compare by identity;
@@ -606,6 +652,13 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
         return Difference(path, f"shape {e.shape} vs {a.shape}", e.shape, a.shape)
     if tol.strict_types and e.dtype != a.dtype:
         return Difference(path, f"dtype {e.dtype} vs {a.dtype}", e.dtype, a.dtype)
+
+    if e.dtype.names and e.dtype.names == a.dtype.names:  # structured: field by field
+        for name in e.dtype.names:
+            d = _compare_arrays(np.asarray(e[name]), np.asarray(a[name]), tol, f"{path}[{name!r}]")
+            if d:
+                return d
+        return None
 
     numeric = e.dtype.kind in "biufc" and a.dtype.kind in "biufc"
     signed_zero = None

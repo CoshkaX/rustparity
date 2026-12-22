@@ -9,6 +9,12 @@
 - `deque` results are compared item by item, so float tolerances and NaN rules apply inside them.
 - Arguments changed in place differently are grouped like value differences, instead of filling the report with the same finding five times. `BytesIO` / `StringIO` inputs are shown by their contents.
 - `in_python`: changes to a `deque`, `BytesIO`, `StringIO`, an object with `__slots__`, or a list inside a tuple argument are brought back to the caller; they were lost and reported as a difference.
+- The command line crashed instead of printing the report when a character of it was missing from the output encoding, as on Windows with the output sent to a file (`rustparity ... --format markdown > report.md`). Such characters are now escaped. `-o` creates the folder it writes to.
+- Tolerances and NaN rules apply inside `array.array`, `UserDict`, `UserList`, `ChainMap`, `MappingProxyType`, `SimpleNamespace`, `dict.values()` / `.items()` and structured numpy arrays, which were compared with `==`.
+- `strict_types=True` also looks at set elements and dict keys (`{1}` vs `{1.0}` passed).
+- `np.datetime64` / `timedelta64` scalars in nanoseconds were compared as plain integers, so `1000 ns` differed from `1 us` and matched the number 1000.
+- `check(3, 4, ...)` and other arguments that can't be called are a `TypeError`; both sides raised the same error, which counted as a match.
+- `load_calls(unique=True)` dropped calls whose arrays differ only in their middle or in the last digits, because it compared their `repr`.
 - Shrinking keeps the type of enum members, numpy scalars, `Counter`, `OrderedDict` and `defaultdict` (an `IntEnum` member was replaced by a plain `int`), and also shrinks `bytearray`, `deque`, `range`, `BytesIO` and `StringIO`.
 
 ## 0.6.3-1

@@ -22,7 +22,7 @@ from ._hypothesis import draw, is_strategy
 from ._stubs import require_stub
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .remote import is_remote
-from .generate import Case, GenConfig, GenerationError, cases_from_signature, show
+from .generate import Case, GenConfig, GenerationError, cases_from_signature, fingerprint, show
 from .shrink import shrink_case
 
 
@@ -345,6 +345,14 @@ def _with_max_items(fn: Callable, max_items: int) -> Callable:
     return fn
 
 
+def _check_callable(ref: Any, impl: Any) -> None:
+    """Calling something that isn't a function raises the same TypeError on both sides: a match."""
+    for label, fn in (("ref", ref), ("impl", impl)):
+        if not callable(fn):
+            raise TypeError(f"{label} must be a function or another callable, not {show(fn)[:80]} "
+                            f"({type(fn).__name__})")
+
+
 def _check_counts(**counts: int) -> None:
     """Reject negative counts (and a bench_repeat / repeat below 1) up front."""
     for name, value in counts.items():
@@ -514,6 +522,7 @@ def check(
     max_items: a generator or other iterator result is consumed into a list of at most this
         many items, which are compared one by one.
     """
+    _check_callable(ref, impl)
     rule = ExceptionRule.of(exceptions, exception_map)
     if threads < 0 or threads == 1:
         raise ValueError("threads must be 0 (off) or at least 2")
@@ -560,7 +569,7 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
 
     report = Report(_name(ref), _name(impl))
     ok_cases: list[Case] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[Any, str]] = set()
     shown_details: dict[tuple[str, str], Mismatch] = {}  # (kind, detail) of reported failures
     shrink_budget = 3 * max_reported
 
@@ -576,8 +585,8 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
                 report.n_both_raised += 1
             continue
         report.n_mismatches += 1
-        first_time = (repr(case), mismatch.kind) not in seen  # the same input twice is not "another input"
-        seen.add((repr(case), mismatch.kind))
+        first_time = (fingerprint(case), mismatch.kind) not in seen  # the same input twice is not "another input"
+        seen.add((fingerprint(case), mismatch.kind))
         # an entry that is already listed covers it: same kind of value difference, or the same
         # exceptions ("ref raised X, impl raised Y") again. Counted there, even once the list is full.
         owner = None
@@ -611,10 +620,10 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
             small = shrink_case(case, fails_like("group", mismatch.group if group_mismatches else ""))
             if group_mismatches and mismatch.shrink_key and mismatch.shrink_key != mismatch.group:
                 small = shrink_case(small, fails_like("shrink_key", mismatch.shrink_key))
-            if repr(small) != repr(case):
-                key = (repr(small), kind)
+            if small is not case:
+                key = (fingerprint(small), kind)
                 if key in seen:  # it shrank to an input already met: count it under that entry if listed
-                    twin = next((m for m in report.mismatches if repr(m.case) == key[0] and m.kind == kind), None)
+                    twin = next((m for m in report.mismatches if fingerprint(m.case) == key[0] and m.kind == kind), None)
                     if twin is not None:
                         twin.similar += 1
                     continue
@@ -771,12 +780,12 @@ def _thread_check(impl: Callable, cases: list[Case], threads: int, tol: Toleranc
         report.thread_failures += 1
         report.notes.append(f"{stuck} of {threads} threads did not finish within {timeout:g} s; the "
                             f"implementation may deadlock when called from several threads")
-    seen: set[str] = set()
+    seen: set = set()
     for case, detail in found:
         if len(report.thread_mismatches) >= max_reported:
             break
-        if repr(case) not in seen:
-            seen.add(repr(case))
+        if fingerprint(case) not in seen:
+            seen.add(fingerprint(case))
             report.thread_mismatches.append(Mismatch(case, "thread", detail))
 
 
@@ -833,6 +842,7 @@ def assert_same(ref: Callable, impl: Callable, *args: Any, tolerance: Tolerance 
         def test_mean(xs):
             assert_same(mean_py, rust_ext.mean, xs, tolerance=Tolerance(rtol=1e-9))
     """
+    _check_callable(ref, impl)
     rule = ExceptionRule.of(exceptions, exception_map)
     mismatch, _ = _judge(ref, impl, Case(args, kwargs), tolerance or Tolerance(), rule, check_mutation)
     if mismatch is not None:

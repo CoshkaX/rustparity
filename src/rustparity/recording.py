@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .generate import Case
+from .generate import Case, fingerprint
 
 FORMAT = "rustparity-calls"
 VERSION = 1
@@ -157,7 +157,7 @@ def load_calls(path: str | os.PathLike, *, limit: int | None = None, unique: boo
     Only load files you recorded yourself: the file is unpickled, which can run code.
     """
     cases: list[Case] = []
-    seen: set[str] = set()
+    seen: set = set()
     with open(path, "rb") as f:
         if f.read(len(MAGIC)) != MAGIC:
             raise ValueError(f"{path} is not a rustparity call recording")
@@ -183,7 +183,7 @@ def load_calls(path: str | os.PathLike, *, limit: int | None = None, unique: boo
                 raise ValueError(f"{path}: unexpected record {item!r:.80}")
             case = Case(item[0], item[1])
             if unique:
-                key = repr(case)
+                key = fingerprint(case)
                 if key in seen:
                     continue
                 seen.add(key)
