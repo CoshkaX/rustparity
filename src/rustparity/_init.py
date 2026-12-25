@@ -60,10 +60,12 @@ def find_pairs(package: str) -> tuple[list[Pair], list[str]]:
     if package.endswith(".py") or ":" in package:
         raise ValueError(f"init needs the name of an installed package, or two modules: "
                          f"rustparity init REF_MODULE IMPL_MODULE (got {package!r})")
+    package = package.replace("-", "_")  # markdown-it-pyrs on PyPI is markdown_it_pyrs in Python
     root = load_module(package)
     found, notes = _modules(root), []
     if not found.compiled:
-        raise NothingFound(f"no compiled module found in {package}. If the Rust version is another package: "
+        where = next(iter(getattr(root, "__path__", [])), None) or getattr(root, "__file__", None)
+        raise NothingFound(f"no compiled module found in {package}{f' ({where})' if where else ''}. If the Rust version is another package: "
                            f"rustparity init {package} THE_RUST_MODULE")
     names = _compiled_members(found)
     wanted = {n for by_name in names.values() for n in by_name}

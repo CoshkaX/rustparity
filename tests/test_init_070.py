@@ -147,7 +147,7 @@ def test_two_modules(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("args, says", [
-    (["json"], "no compiled module"), (["init_missing_package"], "init_missing_package"), (["math"], "math"),
+    (["json"], "no compiled module"), (["im-portlib"], "im_portlib"), (["init_missing_package"], "init_missing_package"), (["math"], "math"),
     (["json", "json"], "same module"), (["json", "math"], "in common"), (["x.py"], "two modules"),
 ])
 def test_errors_say_what_to_do(args, says, tmp_path, monkeypatch, capsys):
