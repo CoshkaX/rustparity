@@ -510,6 +510,7 @@ class Search:
         self.useful = 0  # those that reached something new
         self.stopped = ""  # why it ended before the time was up
         self.elapsed = 0.0
+        self.shrinking = 0.0  # seconds spent on making failing inputs smaller
         self._t0 = time.monotonic()
         self._started = 0.0
         self._reached = 0
@@ -580,12 +581,16 @@ class Search:
             self.cases += 1
             yield case
 
+    def may_shrink(self) -> bool:
+        """Beyond the usual number of failures to shrink, as long as it takes little of the time."""
+        return self.shrinking < 0.2 * (time.monotonic() - self._t0)
+
     def full(self, report: Any, max_reported: int) -> bool:
         """Whether to stop before running this input: the report lists all the failures it may."""
         if not self.cases or not report.n_mismatches or len(report.mismatches) < max_reported:
             return False
         self.cases -= 1
-        self.stopped = (f"found {len(report.mismatches)} different failures, the most this report lists"
+        self.stopped = (f"found {len(report.mismatches)} different failures, the limit set by max_reported"
                         if max_reported else "there is a mismatch")
         return True
 

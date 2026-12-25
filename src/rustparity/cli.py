@@ -50,6 +50,8 @@ def _common(p: argparse.ArgumentParser, *, cases: bool = True) -> None:
 
 
 def _exception_opts(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--max-reported", type=int, default=5, metavar="N",
+                   help="list at most N different failures (default 5)")
     p.add_argument("--exceptions", choices=["type", "any", "message"], default="type")
     p.add_argument("--exception-map", action="append", metavar="IMPL=REF", default=[],
                    help="IMPL's exception class IMPL stands for REF's class REF, e.g. "
@@ -295,7 +297,7 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
             exceptions=args.exceptions, exception_map=_exception_map(args.exception_map),
             gen_config=GenConfig(special_floats=not args.no_special_floats),
             bench=not args.no_bench, shrink=not args.no_shrink, check_mutation=not args.no_mutation_check,
-            stub=args.stub, search_time=args.time, **tol)
+            stub=args.stub, search_time=args.time, max_reported=args.max_reported, **tol)
         return report, report.ok
 
     opts = dict(n=args.n, seed=args.seed, exceptions=args.exceptions,
@@ -303,7 +305,8 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
                 gen_config=GenConfig(special_floats=not args.no_special_floats),
                 bench=not args.no_bench, shrink=not args.no_shrink,
                 check_mutation=not args.no_mutation_check, threads=args.threads, log_dir=args.log_dir,
-                stub=args.stub, group_mismatches=not args.no_group, search_time=args.time, **tol)
+                stub=args.stub, group_mismatches=not args.no_group, search_time=args.time,
+                max_reported=args.max_reported, **tol)
     if command == "scan":
         from .scan import scan
         ref_mod = _other(args.ref_python, args.ref) if args.ref_python else args.ref

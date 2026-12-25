@@ -483,9 +483,14 @@ def _run_all(runner: _Runner, sequences: Iterable[CallSequence], report: Report,
             continue
         if len(report.mismatches) >= max_reported:
             continue
+        if search and budget <= 0 and search.may_shrink():
+            budget = 1
         if shrink and budget > 0:
             budget -= 1
+            started = time.monotonic()
             small = _shrink(runner, m)
+            if search:
+                search.shrinking += time.monotonic() - started
             if small is not None and fingerprint(small.case) != fingerprint(m.case):
                 small.original = m.case
                 m = small

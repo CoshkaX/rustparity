@@ -199,6 +199,16 @@ def test_command_line(tmp_path, capsys):
     assert "search_time" in capsys.readouterr().err
 
 
+def test_max_reported_option(tmp_path, capsys):
+    (tmp_path / "cli_max.py").write_text("def f(s: str) -> str:\n    return s\ndef g(s: str) -> str:\n    return s + s[:1] + '!'\n")
+    path = str(tmp_path / "cli_max.py")
+    for wanted in (1, 3):
+        assert main([f"{path}:f", f"{path}:g", "--no-bench", "--no-group", "--no-shrink", "--max-reported", str(wanted), "--time", "30"]) == 1
+        out = capsys.readouterr().out
+        assert out.count("- input") == wanted and "stopped early" in out
+    assert main([f"{path}:f", f"{path}:g", "--max-reported", "-1"]) == 2
+
+
 def test_coverage_leaves_nothing_behind():
     before = sys.gettrace()
     with pytest.raises(KeyboardInterrupt):
@@ -466,3 +476,23 @@ def test_star_args_are_not_a_reason_to_call_without_arguments():
         check(lambda x: x, lambda *args: args[0])
     assert "methods skipped" in str(check_class(Ref, Impl))
     assert check(type("NoSignature", (), {"__call__": lambda self: 3, "__signature__": 5})(), lambda: 3).ok
+
+
+def test_a_noisy_failure_does_not_hide_a_rare_one():
+    """The first bug gives a new text difference for every input, and all shrink to a few inputs."""
+    def ref(s: str) -> str:
+        if s.startswith("zz") and s.endswith("yy"):
+            return ""
+        return s
+
+    def impl(s):
+        if s.startswith("zz") and s.endswith("yy"):
+            raise OverflowError
+        return "?" if s else ""
+    report = check(ref, impl, search_time=5, bench=False)
+    rare = [m for m in report.mismatches if m.kind == "raised_only_in_impl"]
+    assert len(rare) == 1 and rare[0].case.args == ("zzyy",), str(report)
+    assert len(report.mismatches) == 5 and report.search_seconds > 4
+    assert sum(m.kind == "value" for m in report.mismatches) == 4
+    plain = check(ref, impl, bench=False)  # without a search, the first ones found
+    assert [m.kind for m in plain.mismatches] == ["value"] * 5

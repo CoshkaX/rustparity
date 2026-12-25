@@ -145,7 +145,7 @@ It watches which lines and branches of the Python code run. An input that reache
 
 - `scan --time 60` shares the time between the functions; `check_class(..., search_time=60)` searches for call sequences; `pytest --rustparity-time 60` gives every parity test that long.
 - With `inputs=` (or `--replay`), the search starts from your inputs. Values that come from a Hypothesis strategy are always drawn from it, never changed.
-- It ends early when the report is full (`max_reported`) or no new inputs are left. A single call is never interrupted, so a slow function can take longer.
+- It ends early when the report is full (`max_reported` failures of different kinds) or no new inputs are left. A single call is never interrupted, so a slow function can take longer.
 - If compiled code brings the whole process down (a segfault, an abort), run it in a process of its own: `--impl-python python` reports the crash together with its input.
 - The usual cases stay the same for a `seed`. How far the search gets depends on the speed of the machine, so keep the input it reports, for example as a test with `inputs=[...]`.
 
@@ -395,7 +395,7 @@ rustparity reference.py:parse my_ext:parse --time 60               # search for 
 rustparity init my_package                                         # write test_parity.py for a package
 ```
 
-Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h`, `rustparity scale -h`, `rustparity class -h`, `rustparity api -h` or `rustparity init -h` to see all options. Common ones are `--time SECONDS`, `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--no-mutation-check`, `--ref-python PYTHON`, `--format {text,markdown,json}` and `-o FILE`.
+Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h`, `rustparity scale -h`, `rustparity class -h`, `rustparity api -h` or `rustparity init -h` to see all options. Common ones are `--time SECONDS`, `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--max-reported N`, `--no-mutation-check`, `--ref-python PYTHON`, `--format {text,markdown,json}` and `-o FILE`.
 
 ## In CI: reports for pull requests
 

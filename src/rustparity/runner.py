@@ -337,6 +337,27 @@ def _without_input(mismatch: Mismatch) -> str:
     return _NUMBER.sub("#", text)
 
 
+def _likeness(mismatch: Mismatch) -> tuple[str, str]:
+    """Coarser than the groups: for text, not what differs but only whether text was inserted, removed
+    or replaced."""
+    return mismatch.kind, mismatch.shrink_key or mismatch.group or _without_input(mismatch)
+
+
+def _is_unlike(report: Report, mismatch: Mismatch) -> bool:
+    return _likeness(mismatch) not in map(_likeness, report.mismatches)
+
+
+def _crowded(report: Report) -> tuple[Mismatch, Mismatch] | None:
+    """The last listed mismatch that resembles an earlier one, and that one."""
+    first: dict[tuple[str, str], Mismatch] = {}
+    found = None
+    for m in report.mismatches:
+        like = first.setdefault(_likeness(m), m)
+        if like is not m:
+            found = m, like
+    return found
+
+
 class _NoMismatch:
     kind = None
 
@@ -644,7 +665,7 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
     if search:
         supply = chain(cases, search.inputs(_input_maker(search, cases, plan, strategy, drawn, seed)))
     for case in supply:
-        if search and search.full(report, max_reported):
+        if search and not (group_mismatches and _crowded(report)) and search.full(report, max_reported):
             break
         report.n_cases += 1
         if search:
@@ -676,9 +697,18 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
             if first_time:
                 owner.similar += 1
             continue
-        if not first_time or len(report.mismatches) >= max_reported:
+        if not first_time:
             continue
+        crowded = None
+        if len(report.mismatches) >= max_reported:
+            # A deep search makes room for a failure unlike all those listed, in place of one that
+            # resembles another: a noisy bug found early would hide the others.
+            crowded = _crowded(report) if search and group_mismatches and _is_unlike(report, mismatch) else None
+            if crowded is None:
+                continue
         group_key_before = mismatch.group
+        if search and shrink_budget <= 0 and search.may_shrink():
+            shrink_budget = 1
         if shrink and shrink_budget <= 0 and any(m.kind == mismatch.kind for m in report.mismatches):
             continue  # out of shrink budget: don't add long unshrunk inputs of a kind already shown
         if shrink and shrink_budget > 0:
@@ -695,15 +725,20 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
             # input that shows some other value difference). The text that differs is part of
             # that, and shorter inputs change it (an upper-cased result), so after shrinking as far
             # as it stays the same, go on keeping only the shape of the text change.
+            started = time.monotonic()
             small = shrink_case(case, fails_like("group", mismatch.group if group_mismatches else ""))
             if group_mismatches and mismatch.shrink_key and mismatch.shrink_key != mismatch.group:
                 small = shrink_case(small, fails_like("shrink_key", mismatch.shrink_key))
+            if search:
+                search.shrinking += time.monotonic() - started
             if small is not case:
                 key = (fingerprint(small), kind)
                 if key in seen:  # it shrank to an input already met: count it under that entry if listed
                     twin = next((m for m in report.mismatches if fingerprint(m.case) == key[0] and m.kind == kind), None)
                     if twin is not None:
                         twin.similar += 1
+                        if group_mismatches and group_key_before:
+                            groups.setdefault(group_key_before, twin)  # don't shrink more of them
                     continue
                 seen.add(key)
                 shrunk = _judge(ref, impl, small, tol, rule, check_mutation, invoker)[0]
@@ -713,15 +748,25 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
         if mismatch.kind != "value" and (owner := _listed(shown_details, mismatch, group_mismatches)) is not None:
             owner.similar += 1
             continue
+        if crowded and not _is_unlike(report, mismatch):
+            continue
         if group_mismatches and mismatch.group:
             if mismatch.group in groups:  # the shrunk input differs like one already listed
                 groups[mismatch.group].similar += 1
+                if group_key_before:
+                    groups.setdefault(group_key_before, groups[mismatch.group])
                 continue
             groups[mismatch.group] = mismatch
             if group_key_before and group_key_before != mismatch.group:
                 groups.setdefault(group_key_before, mismatch)
         shown_details[(mismatch.kind, mismatch.detail)] = mismatch
         shown_details.setdefault((mismatch.kind, _without_input(mismatch)), mismatch)
+        if crowded:
+            extra, like = crowded
+            report.mismatches = [m for m in report.mismatches if m is not extra]
+            like.similar += extra.similar + 1
+            for table in (groups, shown_details):
+                table.update({key: like for key, m in table.items() if m is extra})  # type: ignore[attr-defined]
         report.mismatches.append(mismatch)
 
     if search:
