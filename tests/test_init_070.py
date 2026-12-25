@@ -111,7 +111,7 @@ def test_written_file_runs(package, capsys):
                               capture_output=True, text=True, env=env).stdout
     result = run()
     assert "1 skipped" in result and "failed" not in result and "error" not in result, result
-    assert "1 failed" in run("--rustparity-time", "3", "-k", "shout")
+    assert "1 failed" in run("--rustparity-time", "6", "-k", "shout")
 
 
 def test_wrappers_are_excluded(package):

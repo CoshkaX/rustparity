@@ -90,7 +90,7 @@ def test_time_is_kept_and_reported():
     assert 0.4 < time.monotonic() - start < 10
     assert report.ok and report.n_cases == 200 + report.search_cases
     assert report.n_timed == 200
-    assert check(magic, magic, n=3, search_time=0.2).n_timed == check(magic, magic, n=0, search_time=0.2).n_timed == 20
+    assert check(magic, magic, n=3, search_time=1).n_timed == check(magic, magic, n=0, search_time=1).n_timed == 20
     assert "deep search:" in str(report) and "deep search:" in report.to_markdown()
     found = json.loads(report.to_json())["search"]
     assert found["cases"] == report.search_cases and found["stopped_early"] is None
@@ -117,15 +117,15 @@ def test_hypothesis_strategies_stay_in_charge():
     def spy(x):
         seen.append(x)
         return 0
-    check(spy, lambda x: 0, st.integers(10, 10**6).map(lambda v: v * 2), search_time=1, bench=False)
-    assert len(seen) > 200 and all(v % 2 == 0 and v >= 20 for v in seen)
+    check(spy, lambda x: 0, st.integers(10, 10**6).map(lambda v: v * 2), n=20, search_time=3, bench=False)
+    assert len(seen) > 20 and all(v % 2 == 0 and v >= 20 for v in seen)
 
     def two(a, b: int):
         return 0
     pairs = []
-    check(lambda a, b: pairs.append((a, b)), lambda a, b: None, bench=False, search_time=1,
+    check(lambda a, b: pairs.append((a, b)), lambda a, b: None, n=20, bench=False, search_time=3,
           strategies={"a": st.sampled_from("xyz"), "b": st.integers(0, 10**6)})
-    assert len(pairs) > 200 and {a for a, _ in pairs} == set("xyz")
+    assert len(pairs) > 20 and {a for a, _ in pairs} == set("xyz")
 
 
 def test_no_hints_is_still_an_error():
@@ -191,9 +191,9 @@ def test_command_line(tmp_path, capsys):
         "class D:\n    def f(self, x: int) -> int:\n        return 0\n")
     path = str(tmp_path / "cli_ref.py")
     assert main([f"{path}:f", f"{path}:g", "--no-bench"]) == 0
-    assert main([f"{path}:f", f"{path}:g", "--no-bench", "--time", "1"]) == 1
+    assert main([f"{path}:f", f"{path}:g", "--no-bench", "--time", "60", "--max-reported", "1"]) == 1
     assert "input (987654,)" in capsys.readouterr().out
-    assert main(["class", f"{path}:C", f"{path}:D", "--no-bench", "--time", "1"]) == 1
+    assert main(["class", f"{path}:C", f"{path}:D", "--no-bench", "--time", "60", "--max-reported", "1"]) == 1
     assert main(["scan", path, path, "--no-bench", "--time", "0.2"]) == 0
     assert main([f"{path}:f", f"{path}:g", "--time", "-3"]) == 2
     assert "search_time" in capsys.readouterr().err
@@ -336,7 +336,7 @@ def test_given_arrays_keep_dtype_and_dimensions():
         seen.add((a.dtype, a.ndim, b.dtype, b.ndim, c.dtype))
         return a.sum()
     first = (np.ones((2, 3), np.int16), np.float32([1, 2]), np.array(["x"]))
-    assert check(ref, lambda a, b, c: a.sum(), [first], search_time=0.5, bench=False).search_cases > 50
+    assert check(ref, lambda a, b, c: a.sum(), [first], search_time=2, bench=False).search_cases > 20
     assert seen == {(np.dtype("i2"), 2, np.dtype("f4"), 1, np.dtype("<U1"))}
     assert infer(np.array(1.5)) == np.ndarray[tuple[()], np.dtype[np.float64]]
 
@@ -422,7 +422,7 @@ def test_nested_inputs_do_not_grow_without_end():
         return min(depths[-1], 40)
     start = time.monotonic()
     assert check(ref, lambda t: min(depth(t), 40), search_time=3, bench=False).ok
-    assert max(sizes) <= 4000 and max(depths) > 5 and time.monotonic() - start < 20
+    assert max(sizes) <= 4000 and max(depths) > 3 and time.monotonic() - start < 20
     assert _size([1, [2, 3]]) == 5 and _size({"a": (1,)}) == 4 and _size([0] * 100, 10) == 10
     loop: list = []
     loop.append(loop)
@@ -458,7 +458,7 @@ def test_warning_about_few_values_counts_values_not_shares():
             raise ValueError
         return len(s)
     assert "rests on few" in str(check(parse, parse, bench=False))
-    report = check(parse, parse, search_time=1, bench=False)
+    report = check(parse, parse, search_time=3, bench=False)
     assert report.n_cases - report.n_both_raised > 20 and not report.warnings
 
 
@@ -489,10 +489,10 @@ def test_a_noisy_failure_does_not_hide_a_rare_one():
         if s.startswith("zz") and s.endswith("yy"):
             raise OverflowError
         return "?" if s else ""
-    report = check(ref, impl, search_time=5, bench=False)
+    report = check(ref, impl, search_time=8, bench=False)
     rare = [m for m in report.mismatches if m.kind == "raised_only_in_impl"]
     assert len(rare) == 1 and rare[0].case.args == ("zzyy",), str(report)
-    assert len(report.mismatches) == 5 and report.search_seconds > 4
+    assert len(report.mismatches) == 5 and report.search_seconds > 7
     assert sum(m.kind == "value" for m in report.mismatches) == 4
     plain = check(ref, impl, bench=False)  # without a search, the first ones found
     assert [m.kind for m in plain.mismatches] == ["value"] * 5

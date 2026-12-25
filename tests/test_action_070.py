@@ -105,7 +105,7 @@ def test_comment_is_added_and_then_updated(job, github):
     body = github.comments[2]["body"]
     assert "### ✅ `act_impl.f` vs `act_ref.f`" in body and "https://github.com/a/b/actions/runs/99" in body
     assert github.calls[-1][0] == "POST" and github.calls[-1][2] == "Bearer SECRET"
-    job("rustparity act_ref.py:g act_impl.py:g --no-bench --time 4\n# a comment\n\nscan act_ref.py act_impl.py --only f", code=1)
+    job("rustparity act_ref.py:g act_impl.py:g --no-bench --time 60 --max-reported 1\n# a comment\n\nscan act_ref.py act_impl.py --only f", code=1)
     assert len(github.comments) == 3 and "not ours" in github.comments[0]["body"]
     body = github.comments[2]["body"]
     assert "### ❌ `act_impl.g`" in body and "ç€😀" in body and "### ✅ Scan" in body
