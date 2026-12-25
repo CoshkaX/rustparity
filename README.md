@@ -399,7 +399,7 @@ Exit codes: `0` when everything matches, `1` when any case differs, and `2` when
 
 ## In CI: reports for pull requests
 
-This repository is also a GitHub Action. It runs rustparity and writes the report to the pull request, in one comment that every new push updates:
+This repository is also a GitHub Action. It runs rustparity and writes the report to the pull request, in one comment that every new push updates ([example](https://github.com/CoshkaX/rustparity/pull/13)):
 
 ```yaml
 name: Parity
@@ -474,6 +474,7 @@ Bugs that rustparity found in real projects and that were reported upstream with
 
 ## Roadmap
 
+- A report as an HTML page
 - Size-scaling for dataclass arguments in `scale`
 - More [good first issues](https://github.com/CoshkaX/rustparity/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 - More real-world example ports (numba and Cython work too, not only PyO3)
