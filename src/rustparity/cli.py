@@ -54,6 +54,12 @@ def _exception_opts(p: argparse.ArgumentParser) -> None:
                         "TomlParsingError=TOMLDecodeError (can be repeated)")
 
 
+def _time_opt(p: argparse.ArgumentParser, more: str = "") -> None:
+    p.add_argument("--time", type=float, default=0.0, metavar="SECONDS",
+                   help="go on searching for failing inputs until this many seconds have passed, starting "
+                        "from inputs that made the Python code run new lines" + more)
+
+
 def _exception_map(pairs: list[str]) -> dict[str, list[str]] | None:
     out: dict[str, list[str]] = {}
     for pair in pairs:
@@ -100,6 +106,7 @@ def _parser(command: str) -> argparse.ArgumentParser:
                        help="use the calls recorded in FILE (by rustparity.record) as inputs")
         p.add_argument("--unique", action="store_true", help="with --replay: skip repeated calls")
         _common(p)
+        _time_opt(p)
         _check_opts(p)
     elif command == "scan":
         p = argparse.ArgumentParser(prog="rustparity scan",
@@ -111,6 +118,7 @@ def _parser(command: str) -> argparse.ArgumentParser:
         p.add_argument("--strict", action="store_true",
                        help="also fail when functions are skipped or missing from IMPL_MODULE")
         _common(p)
+        _time_opt(p, "; the functions share the time")
         _check_opts(p)
     elif command == "class":
         p = argparse.ArgumentParser(prog="rustparity class",
@@ -130,6 +138,7 @@ def _parser(command: str) -> argparse.ArgumentParser:
                        help="ignore arguments changed in place by the methods")
         p.add_argument("--stub", metavar="FILE.pyi", help="read type hints from this stub file")
         _common(p)
+        _time_opt(p)
     elif command == "api":
         p = argparse.ArgumentParser(prog="rustparity api",
                                     description="Compare the public API (names and signatures) of REF and IMPL "
@@ -238,7 +247,7 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
             exceptions=args.exceptions, exception_map=_exception_map(args.exception_map),
             gen_config=GenConfig(special_floats=not args.no_special_floats),
             bench=not args.no_bench, shrink=not args.no_shrink, check_mutation=not args.no_mutation_check,
-            stub=args.stub, **tol)
+            stub=args.stub, search_time=args.time, **tol)
         return report, report.ok
 
     opts = dict(n=args.n, seed=args.seed, exceptions=args.exceptions,
@@ -246,7 +255,7 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
                 gen_config=GenConfig(special_floats=not args.no_special_floats),
                 bench=not args.no_bench, shrink=not args.no_shrink,
                 check_mutation=not args.no_mutation_check, threads=args.threads, log_dir=args.log_dir,
-                stub=args.stub, group_mismatches=not args.no_group, **tol)
+                stub=args.stub, group_mismatches=not args.no_group, search_time=args.time, **tol)
     if command == "scan":
         from .scan import scan
         ref_mod = _other(args.ref_python, args.ref) if args.ref_python else args.ref

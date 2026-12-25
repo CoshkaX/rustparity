@@ -1,6 +1,6 @@
 """pytest plugin (auto-registered when rustparity is installed).
 
-Adds ``--rustparity-n`` / ``--rustparity-seed`` and a ``parity`` fixture. Tests
+Adds ``--rustparity-n`` / ``--rustparity-seed`` / ``--rustparity-time`` and a ``parity`` fixture. Tests
 made with :func:`rustparity.parity_test` / :func:`rustparity.parity_tests` and the
 fixture all honour those options; plain ``check()`` calls are not affected.
 """
@@ -21,15 +21,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                     help="number of generated cases per parity test (overrides the value in code)")
     group.addoption("--rustparity-seed", type=int, default=None, metavar="SEED",
                     help="seed for generated inputs (overrides the value in code)")
+    group.addoption("--rustparity-time", type=float, default=None, metavar="SECONDS",
+                    help="search time per parity test, in seconds (overrides the value in code)")
 
 
 def pytest_configure(config: pytest.Config) -> None:
     _pytest_state.OPTIONS["n"] = config.getoption("--rustparity-n")
     _pytest_state.OPTIONS["seed"] = config.getoption("--rustparity-seed")
+    _pytest_state.OPTIONS["search_time"] = config.getoption("--rustparity-time")
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
-    _pytest_state.OPTIONS.update(n=None, seed=None)
+    _pytest_state.OPTIONS.update(n=None, seed=None, search_time=None)
 
 
 class _Fixture:

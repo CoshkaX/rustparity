@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import inspect
 import json
+import time
 import types
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
 from ._loading import defined_in, load_module
+from ._search import check_seconds
 from .generate import GenerationError
 from .runner import Report, check
 
@@ -118,13 +120,20 @@ class ScanReport:
             if e.status == "pass" and e.report is not None:
                 for warning in e.report.warnings:
                     lines.append(f"  WARNING ({e.name}): {warning}")
-        if self._thread_summary():
-            lines.append("  " + self._thread_summary())
+        for summary in filter(None, (self._search_summary(), self._thread_summary())):
+            lines.append("  " + summary)
         for e in self.entries:
             if e.status == "fail":
                 lines.append("")
                 lines.append("  " + str(e.report).replace("\n", "\n  "))
         return "\n".join(lines)
+
+    def _search_summary(self) -> str | None:
+        searched = [e.report for e in self.entries if e.report is not None and e.report.search_seconds is not None]
+        if not searched:
+            return None
+        return (f"deep search: {len(searched)} functions, {sum(r.search_cases for r in searched)} more cases "
+                f"in {sum(r.search_seconds or 0 for r in searched):.1f} s")
 
     def _thread_summary(self) -> str | None:
         checked = [e.report for e in self.entries if e.report is not None and e.report.threads]
@@ -166,6 +175,8 @@ class ScanReport:
             if e.status == "pass" and e.report is not None:
                 for warning in e.report.warnings:
                     lines += ["", f"> ⚠️ `{e.name}`: {warning.replace('|', '/')}"]
+        if self._search_summary():
+            lines += ["", f"🔎 {self._search_summary()}"]
         if self._thread_summary():
             lines += ["", f"🧵 {self._thread_summary()}"]
         for e in self.entries:
@@ -181,14 +192,18 @@ def scan(
     only: Iterable[str] | None = None,
     exclude: Iterable[str] = (),
     overrides: dict[str, dict[str, Any]] | None = None,
+    search_time: float = 0.0,
     **check_kwargs: Any,
 ) -> ScanReport:
     """Run :func:`check` on every public function of ``ref_module`` that ``impl_module`` also has.
 
     overrides: per-function keyword arguments for ``check``, e.g.
         ``{"dot": {"inputs": [([1.0], [2.0])]}, "mean": {"rtol": 1e-6}}``.
+    search_time: seconds for the deep search (see ``check``) of all functions together, shared
+        evenly; a ``search_time`` in ``overrides`` is for that function and comes on top.
     Functions without type hints (and no ``inputs`` override) are reported as skipped.
     """
+    remaining = check_seconds(search_time)
     overrides = overrides or {}
     pairs, missing, extra = match_functions(ref_module, impl_module, only=only, exclude=exclude)
     selected = {n for n, _, _ in pairs} | set(missing)
@@ -196,12 +211,20 @@ def scan(
     if unknown:
         raise ValueError(f"overrides for functions that are not being checked: {sorted(unknown)}")
     rep = ScanReport(_mod_name(ref_module), _mod_name(impl_module), missing_in_impl=missing, extra_in_impl=extra)
+    waiting = sum(1 for name, _, _ in pairs if "search_time" not in overrides.get(name, {}))
     for name, ref_fn, impl_fn in pairs:
         kwargs = {**check_kwargs, **overrides.get(name, {})}
+        shares = "search_time" not in kwargs
+        if shares:  # what a skipped function or one with few inputs leaves goes to the others
+            kwargs["search_time"] = max(0.0, remaining) / waiting
+            waiting -= 1
+        started = time.monotonic()
         try:
             rep.entries.append(ScanEntry(name, report=check(ref_fn, impl_fn, **kwargs)))
         except GenerationError as exc:
             rep.entries.append(ScanEntry(name, skipped=str(exc)))
+        if shares:
+            remaining -= time.monotonic() - started
     return rep
 
 

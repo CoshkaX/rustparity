@@ -11,10 +11,12 @@ import re
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from datetime import datetime
+from itertools import chain, count
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from ._errors import ExceptionRule, is_result
 from .compare import Difference, Tolerance, compare
@@ -23,8 +25,9 @@ from ._stubs import require_stub
 from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .remote import is_remote
-from .generate import Case, GenConfig, GenerationError, cases_from_signature, fingerprint
+from .generate import Case, GenConfig, GenerationError, _param_plan, cases_from_signature, fingerprint
 from .shrink import shrink_case
+from ._search import Entry, Search, check_seconds, outcome
 
 
 @dataclass
@@ -154,6 +157,10 @@ class Report:
     gil_enabled: bool | None = None
     log_path: str | None = None
     unit: str = "cases"  # what n_cases counts ("sequences" for check_class)
+    search_seconds: float | None = None  # how long the deep search ran (None = no search_time given)
+    search_cases: int = 0  # the cases it added
+    search_useful: int = 0  # those of them that reached new code or a new kind of result
+    search_stopped: str = ""  # why it ended before the time was up
 
     def __bool__(self) -> bool:
         """True when everything matched, so `assert report` and `if not report:` work."""
@@ -162,6 +169,13 @@ class Report:
     @property
     def ok(self) -> bool:
         return self.n_mismatches == 0 and self.thread_failures == 0
+
+    def _search_line(self) -> str | None:
+        if self.search_seconds is None:
+            return None
+        line = (f"deep search: {self.search_cases} more {self.unit} in {self.search_seconds:.1f} s, "
+                f"{self.search_useful} of them reached something new")
+        return line + (f" (stopped early: {self.search_stopped})" if self.search_stopped else "")
 
     def _thread_line(self) -> str | None:
         if not self.threads:
@@ -200,6 +214,8 @@ class Report:
                          f"impl {self.impl_seconds * 1e3:.3f} ms -> {self.speedup:.2f}x")
         if self.n_both_raised and self.n_both_raised < self.n_cases:
             lines.append(f"  ({self.n_both_raised} of these raised the same exception in both)")
+        if self._search_line():
+            lines.append("  " + self._search_line())
         if self._thread_line():
             lines.append("  " + self._thread_line())
             if self.gil_enabled:
@@ -238,6 +254,9 @@ class Report:
                 "failing_inputs": [_failure_dict(m) for m in self.thread_mismatches],
             },
             "log": self.log_path,
+            "search": None if self.search_seconds is None else {
+                "seconds": self.search_seconds, "cases": self.search_cases,
+                "reached_something_new": self.search_useful, "stopped_early": self.search_stopped or None},
         }
 
     def to_json(self, indent: int | None = 2) -> str:
@@ -255,6 +274,8 @@ class Report:
         else:
             times = "– | – | –"
         lines.append(f"| {self.n_cases} | {self.n_cases - self.n_mismatches} | {self.n_mismatches} | {times} |")
+        if self._search_line():
+            lines += ["", f"🔎 {self._search_line()}"]
         if self._thread_line():
             lines += ["", f"🧵 {self._thread_line()}"]
         for w in self.warnings:
@@ -489,6 +510,7 @@ def check(
     group_mismatches: bool = True,
     run_async: bool | None = None,
     max_items: int = DEFAULT_MAX_ITEMS,
+    search_time: float = 0.0,
 ) -> Report:
     """Compare ``impl`` against the reference ``ref``.
 
@@ -522,8 +544,12 @@ def check(
         results are awaited either way.
     max_items: a generator or other iterator result is consumed into a list of at most this
         many items, which are compared one by one.
+    search_time: after the usual cases, go on trying new inputs until this many seconds have
+        passed since the start. Inputs that make the Python code run new lines or branches are
+        changed little by little to get further. With ``inputs=``, it starts from those.
     """
     _check_callable(ref, impl)
+    search_time = check_seconds(search_time)
     rule = ExceptionRule.of(exceptions, exception_map)
     if threads < 0 or threads == 1:
         raise ValueError("threads must be 0 (off) or at least 2")
@@ -533,40 +559,45 @@ def check(
     ref, impl = (_with_max_items(fn, max_items) for fn in (ref, impl))
     if run_async is None:
         run_async = wants_async(ref, impl)
-    with Invoker(run_async, max_items) as invoker:
+    search = Search(search_time, seed, gen_config, (ref, impl)) if search_time else None
+    with Invoker(run_async, max_items) as invoker, search.coverage if search else nullcontext():
         return _check(ref, impl, inputs, invoker, tol, n=n, seed=seed, rtol=rtol, atol=atol,
                       equal_nan=equal_nan, strict_types=strict_types, rule=rule,
                       gen_config=gen_config, bench=bench, bench_repeat=bench_repeat,
                       max_reported=max_reported, shrink=shrink, check_mutation=check_mutation,
                       threads=threads, thread_timeout=thread_timeout, log_dir=log_dir,
-                      strategies=strategies, stub=stub, group_mismatches=group_mismatches)
+                      strategies=strategies, stub=stub, group_mismatches=group_mismatches, search=search)
 
 
 def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker: Invoker, tol: Tolerance, *,
            n: int, seed: int, rtol: float, atol: float, equal_nan: bool, strict_types: bool, rule: ExceptionRule,
            gen_config: GenConfig | None, bench: bool, bench_repeat: int, max_reported: int, shrink: bool,
            check_mutation: bool, threads: int, thread_timeout: float, log_dir: str | Path | None,
-           strategies: dict[str, Any] | None, stub: str | Path | None, group_mismatches: bool) -> Report:
+           strategies: dict[str, Any] | None, stub: str | Path | None, group_mismatches: bool,
+           search: Search | None) -> Report:
     if inputs is not None and strategies:
         raise ValueError("pass either `inputs=` or `strategies=`, not both")
     if isinstance(inputs, (str, bytes, os.PathLike)):
         raise TypeError("`inputs=` got a string or path, which would be split into one case per character; "
                         "pass a list of cases, or rustparity.load_calls(path) to replay recorded calls")
     drawn = inputs is not None and is_strategy(inputs)
+    strategy, plan, provided = None, None, None
     if drawn:
-        inputs = draw(inputs, n, seed)
+        strategy, inputs = inputs, draw(inputs, n, seed)
     if inputs is not None:
         cases = [_to_case(x) for x in inputs]
     else:
-        provided = None
         if strategies:
             for name, strat in strategies.items():
                 if not is_strategy(strat):
                     raise TypeError(f"strategies[{name!r}] is not a Hypothesis strategy: {strat!r}")
             from hypothesis import strategies as st  # installed: the values above are its strategies
-            provided_rows = draw(st.fixed_dictionaries(dict(strategies)), n, seed)
+            strategy = st.fixed_dictionaries(dict(strategies))
+            provided_rows = draw(strategy, n, seed)
             provided = {name: [row[name] for row in provided_rows] for name in strategies}
-        cases = _generate_cases(ref, impl, n, seed, gen_config, stub, provided)
+        cases, source = _generate_cases(ref, impl, n, seed, gen_config, stub, provided)
+        if search:
+            plan = _param_plan(source, stub, strategies or ())
 
     report = Report(_name(ref), _name(impl))
     ok_cases: list[Case] = []
@@ -576,19 +607,31 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
 
     groups: dict[str, Mismatch] = {}  # group key -> the reported mismatch it is counted under
 
-    for case in cases:
+    supply: Iterable[Case] = cases
+    if search:
+        supply = chain(cases, search.inputs(_input_maker(search, cases, plan, strategy, drawn, seed)))
+    for case in supply:
+        if search and search.full(report, max_reported):
+            break
         report.n_cases += 1
-        mismatch, both_ok = _judge(ref, impl, case, tol, rule, check_mutation, invoker)
+        if search:
+            search.begin()
+        r_res, i_res = _call(ref, case, invoker), _call(impl, case, invoker)
+        if search:
+            search.ran(case, [outcome(r_res[0], r_res[1])], keep=inputs is not None and report.n_cases <= 200)
+        mismatch, both_ok = _verdict(ref, case, r_res, i_res, tol, rule, check_mutation)
         if mismatch is None:
             if both_ok:
-                ok_cases.append(case)
+                if len(ok_cases) < max(len(cases), _MAX_TIMED):  # a search can add millions
+                    ok_cases.append(case)
             else:
                 report.n_both_raised += 1
             continue
         report.n_mismatches += 1
         this = (fingerprint(case), mismatch.kind)
         first_time = this not in seen  # the same input twice is not "another input"
-        seen.add(this)
+        if len(seen) < max(len(cases), 10_000):  # a search does not repeat inputs, but can find many
+            seen.add(this)
         # an entry that is already listed covers it: same kind of value difference, or the same
         # exceptions ("ref raised X, impl raised Y") again. Counted there, even once the list is full.
         owner = None
@@ -647,6 +690,9 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
         shown_details[(mismatch.kind, mismatch.detail)] = mismatch
         report.mismatches.append(mismatch)
 
+    if search:
+        search.report(report)
+
     remote = [fn.__qualname__ for fn in (ref, impl) if is_remote(fn)]
     if bench and ok_cases and remote:
         report.notes.append(f"timing skipped: {remote[0]} runs in another Python process, so its time would "
@@ -681,7 +727,8 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
                     "strict_types": strict_types, "exceptions": rule.mode, "exception_map": rule.settings(), "check_mutation": check_mutation,
                     "threads": threads, "run_async": invoker.run_async, "group_mismatches": group_mismatches,
                     "strategies": sorted(strategies) if strategies else None,
-                    "stub": str(stub) if stub is not None else None}
+                    "stub": str(stub) if stub is not None else None,
+                    "search_time": search.seconds if search else None}
         try:
             report.log_path = str(_write_log(report, Path(log_dir), settings))
         except OSError as exc:
@@ -690,10 +737,11 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
 
 
 def _generate_cases(ref: Callable, impl: Callable, n: int, seed: int, config: GenConfig | None,
-                    stub: str | Path | None, provided: dict[str, list] | None) -> list[Case]:
-    """Cases from ``ref``'s type hints; if ``ref`` has none usable, from ``impl``'s (or its stub)."""
+                    stub: str | Path | None, provided: dict[str, list] | None) -> tuple[list[Case], Callable]:
+    """Cases from ``ref``'s type hints; if ``ref`` has none usable, from ``impl``'s (or its stub).
+    Also returns the function whose hints were used."""
     try:
-        return list(cases_from_signature(ref, n, seed, config, stub=stub, provided=provided))
+        return list(cases_from_signature(ref, n, seed, config, stub=stub, provided=provided)), ref
     except (GenerationError, ValueError) as first:
         # e.g. no hints on ref, or `strategies=` uses impl's parameter names
         # (json.loads(s) vs jiter.from_json(json_data)); required arguments go by position
@@ -701,12 +749,45 @@ def _generate_cases(ref: Callable, impl: Callable, n: int, seed: int, config: Ge
                            and "names parameters" not in str(first)):
             raise
         try:
-            return list(cases_from_signature(impl, n, seed, config, stub=stub, provided=provided))
+            return list(cases_from_signature(impl, n, seed, config, stub=stub, provided=provided)), impl
         except (GenerationError, ValueError) as second:
             if "names parameters" in str(first) and "names parameters" in str(second):
                 raise ValueError(f"`strategies=` names parameters that neither function has: {first}; "
                                  f"{second}") from None
             raise first from None
+
+
+_MAX_TIMED = 200  # passing cases kept for the benchmark and the thread check when there are fewer in `cases`
+
+
+def _input_maker(search: Search, cases: list[Case], plan: list | None, strategy: Any, drawn: bool,
+                 seed: int) -> Callable[[Any], Case | None]:
+    """How the deep search gets an input: a change of a kept one, or for None a new one."""
+    draws = _draw_forever(strategy, seed) if strategy is not None else None
+
+    def make(entry: Any) -> Case | None:
+        if drawn:  # only the strategy knows which inputs are valid
+            value = next(draws, None)  # type: ignore[arg-type]
+            return None if value is None else _to_case(value[0])
+        changed = search.change(entry, plan) if entry is not None else None
+        if changed is not None:
+            return changed
+        if plan is None:  # inputs were given: a change of one of those
+            return search.change(Entry(search.rng.choice(cases), {}), None) if cases else None
+        if draws is None:
+            return search.fresh(plan)
+        row = next(draws, None)
+        return None if row is None else search.fresh(plan, {name: [value] for name, value in row[0].items()})
+    return make
+
+
+def _draw_forever(strategy: Any, seed: int) -> Iterator[tuple[Any]]:
+    """Values of a Hypothesis strategy, each in a 1-tuple; ends if the strategy gives none."""
+    for k in count(1):
+        values = draw(strategy, 100, seed + 1_000_003 * k)
+        if not values:
+            return
+        yield from ((v,) for v in values)
 
 
 def _gil_enabled() -> bool | None:

@@ -14,7 +14,9 @@ import copy
 import inspect
 import time
 import types
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import Any, Callable, Iterable, Mapping
 
 from ._errors import ExceptionRule, is_result
@@ -24,7 +26,8 @@ from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .compare import Difference, Tolerance, _field_names, _short, compare
 from .generate import Case, GenConfig, GenerationError, Generator, _PROVIDED, _case_from_plan, _param_plan, fingerprint
-from .runner import Mismatch, Report, _copy_inputs, _name, _to_case, _verdict
+from .runner import _MAX_TIMED, Mismatch, Report, _copy_inputs, _name, _to_case, _verdict
+from ._search import Entry, Search, check_seconds, outcome
 from .shrink import shrink_case
 
 INIT = "__init__"
@@ -130,6 +133,7 @@ def check_class(
     stub: Any = None,
     run_async: bool | None = None,
     max_items: int = DEFAULT_MAX_ITEMS,
+    search_time: float = 0.0,
 ) -> Report:
     """Compare ``impl_cls`` against ``ref_cls`` with ``n`` random sequences of ``steps`` method calls.
 
@@ -142,6 +146,8 @@ def check_class(
         constructor, e.g. ``{"add": {"text": st.text()}}``.
     compare_state: after every call, also compare the public data attributes the two objects
         share (instance attributes, ``__slots__``, ``#[pyo3(get)]`` fields).
+    search_time: after the ``n`` sequences, go on trying new ones until this many seconds have
+        passed since the start; those that reach new code are changed little by little.
     Other options work as in :func:`rustparity.check`.
     """
     from .remote import is_remote
@@ -153,6 +159,7 @@ def check_class(
             raise TypeError(f"check_class compares classes, but {label} is {cls!r}; use check() for functions")
     rule = ExceptionRule.of(exceptions, exception_map)
     from .runner import _check_counts
+    search_time = check_seconds(search_time)
     _check_counts(n=n, steps=steps, max_reported=max_reported, bench_repeat=bench_repeat)
     require_stub(stub)
     strategies = dict(strategies or {})
@@ -226,9 +233,16 @@ def check_class(
     if run_async is None:
         run_async = wants_async(*(getattr(ref_cls, m) for m in callable_names),
                                 *(getattr(impl_cls, m) for m in callable_names))
-    with Invoker(run_async, max_items) as invoker:
+    search, supply = None, sequences
+    if search_time:
+        search = Search(search_time, seed, gen_config, (ref_cls, impl_cls))
+        maker = _SequenceMaker(search, ref_cls.__name__, init_cases, init_plan, plans, provided, steps)
+        supply = chain(sequences, search.inputs(maker.make))
+    with Invoker(run_async, max_items) as invoker, search.coverage if search else nullcontext():
         runner = _Runner(ref_cls, impl_cls, tol, rule, check_mutation, compare_state, invoker)
-        passing = _run_all(runner, sequences, report, max_reported, shrink)
+        passing = _run_all(runner, supply, report, max_reported, shrink, search, max(n, _MAX_TIMED))
+        if search:
+            search.report(report)
         if bench and passing:
             try:
                 report.ref_seconds = _time(ref_cls, passing, bench_repeat, invoker)
@@ -241,7 +255,64 @@ def check_class(
     return report
 
 
+class _SequenceMaker:
+    """New call sequences for the deep search."""
+
+    def __init__(self, search: Search, cls_name: str, init_cases: list[Case] | None, init_plan: list | None,
+                 plans: dict[str, list], provided: dict[str, dict[str, list]], steps: int):
+        self.search, self.cls_name, self.init_cases, self.init_plan = search, cls_name, init_cases, init_plan
+        self.plans, self.provided, self.steps = plans, provided, steps
+        self.names = list(plans) if steps else []
+
+    def _fresh_case(self, name: str, plan: list) -> Case:
+        return self.search.fresh(plan, self.provided.get(name), self.search.rng.randrange(1 << 30))
+
+    def _init(self) -> Step:
+        if self.init_cases is None:
+            return Step(INIT, self._fresh_case(INIT, self.init_plan or []))
+        return Step(INIT, self.search.rng.choice(self.init_cases) if self.init_cases else Case())
+
+    def _calls(self, count: int) -> list[Step]:
+        names = [self.search.rng.choice(self.names) for _ in range(count)] if self.names else []
+        return [Step(name, self._fresh_case(name, self.plans[name])) for name in names]
+
+    def make(self, entry: Any) -> CallSequence:
+        r = self.search.rng
+        if entry is None:
+            seq = CallSequence(self.cls_name, [self._init()])
+            seq.steps += self._calls(r.randint(1, self.steps) if self.names else 0)
+            return seq
+        init, *calls = entry.case.steps
+        for _ in range(r.choice([1, 1, 2, 3])):
+            op = r.randrange(7) if calls else r.randrange(2)
+            i = r.randrange(len(calls)) if calls else 0
+            if op == 0:
+                new = self._init()
+                if self.init_plan is not None and r.random() < 0.7:
+                    changed = self.search.change(Entry(init.case, {}), self.init_plan)
+                    new = Step(INIT, changed) if changed is not None else new
+                init = new
+            elif op == 1:
+                calls[i:i] = self._calls(r.randint(1, 3))
+            elif op == 2:
+                del calls[i]
+            elif op == 3:
+                # sometimes many times: a buffer that only misbehaves once it is full
+                calls[i:i] = [copy.deepcopy(calls[i]) for _ in range(r.choice([1, 1, 4, 16]))]
+            elif op == 4:
+                j = r.randrange(len(calls))
+                calls[i], calls[j] = calls[j], calls[i]
+            else:
+                changed = self.search.change(Entry(calls[i].case, {}), self.plans[calls[i].name])
+                if changed is not None:
+                    calls[i] = Step(calls[i].name, changed)
+        # longer than the usual sequences: some states take many calls to reach
+        return CallSequence(self.cls_name, [init, *calls[:4 * self.steps]])
+
+
 class _Runner:
+    trail: set | None = None  # what the reference returned, for the deep search
+
     def __init__(self, ref_cls: type, impl_cls: type, tol: Tolerance, exceptions: ExceptionRule, mutation: bool,
                  compare_state: bool, invoker: Invoker):
         self.ref_cls, self.impl_cls, self.tol = ref_cls, impl_cls, tol
@@ -270,6 +341,8 @@ class _Runner:
         init = seq.steps[0]
         r_res = self._call(self.ref_cls, init.case, construct=True)
         i_res = self._call(self.impl_cls, init.case, construct=True)
+        if self.trail is not None:
+            self.trail.add((INIT, *outcome(r_res[0], r_res[1])))
         if not (r_res[0] and i_res[0]):
             m, _ = _verdict(self.ref_cls, init.case, r_res, i_res, self.tol, self.exceptions, False)
             if m is None:
@@ -286,6 +359,8 @@ class _Runner:
                 return self._fail(seq, k, "compare_error", f"cannot call .{step.name}: {message(exc)}"), True
             rr = self._call(r_fn, step.case, r_obj)
             ii = self._call(i_fn, step.case, i_obj)
+            if self.trail is not None:
+                self.trail.add((step.name, *outcome(rr[0], rr[1])))
             r_self, i_self = rr[0] and rr[1] is r_obj, ii[0] and ii[1] is i_obj
             if rr[0] and ii[0] and r_self != i_self:
                 # one returned its own object, the other a different one (copy() returning self is an
@@ -372,17 +447,27 @@ def _state_names(obj: Any) -> list[str]:
     return names
 
 
-def _run_all(runner: _Runner, sequences: list[CallSequence], report: Report, max_reported: int,
-             shrink: bool) -> list[CallSequence]:
+def _run_all(runner: _Runner, sequences: Iterable[CallSequence], report: Report, max_reported: int,
+             shrink: bool, search: Search | None = None, keep: int = 0) -> list[CallSequence]:
+    """Run the sequences and fill in the report. Returns the passing ones, at most ``keep``."""
     passing: list[CallSequence] = []
     shown: dict[tuple[str, str], Mismatch] = {}
     budget = 3 * max_reported
     for seq in sequences:
+        if search and search.full(report, max_reported):
+            break
         report.n_cases += 1
+        if search:
+            search.begin()
+            runner.trail = set()
         m, constructed = runner.run(seq)
+        if search:
+            search.ran(seq, runner.trail or ())
+            runner.trail = None  # not while shrinking
         if m is None:
             if constructed:
-                passing.append(seq)
+                if len(passing) < keep:
+                    passing.append(seq)
             else:
                 report.n_both_raised += 1
             continue

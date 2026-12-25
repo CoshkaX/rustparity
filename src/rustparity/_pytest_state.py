@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-OPTIONS: dict[str, Any] = {"n": None, "seed": None}
+OPTIONS: dict[str, Any] = {"n": None, "seed": None, "search_time": None}
 
 
 def apply(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Return check() kwargs with --rustparity-n / --rustparity-seed applied (they win over code)."""
+    """Return check() kwargs with the --rustparity-... options applied (they win over code)."""
     out = dict(kwargs)
-    for key in ("n", "seed"):
+    for key in OPTIONS:
         if OPTIONS[key] is not None:
             out[key] = OPTIONS[key]
     return out
