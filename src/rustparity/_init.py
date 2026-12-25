@@ -189,8 +189,8 @@ def _public(module: types.ModuleType) -> dict[str, Any]:
     """Functions and classes worth comparing."""
     out = {}
     for name, value in list(vars(module).items()):
-        if name.startswith("_") or not callable(value) or isinstance(value, types.ModuleType):
-            continue
+        if name.startswith("_") or name == "main" or not callable(value) or isinstance(value, types.ModuleType):
+            continue  # every program has its own main()
         if isinstance(value, type) and issubclass(value, (BaseException, enum.Enum)):
             continue
         out[name] = value
