@@ -43,6 +43,9 @@ jobs:
       - run: pytest -q
   rust-example:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write  # the action writes its report to the pull request
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -59,7 +62,7 @@ jobs:
         uses: ./
         with:
           working-directory: examples/rust_example
-          comment: "false"
+          name: Rust example
           args: |
             reference.py:softmax rp_example:softmax -n 500 --rtol 1e-9 --atol 1e-12 --no-special-floats
             scan reference.py rp_example --exclude mean --time 10 --rtol 1e-9 --atol 1e-12 --no-special-floats
