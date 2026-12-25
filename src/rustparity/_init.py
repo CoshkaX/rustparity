@@ -24,7 +24,6 @@ from typing import Any, Iterable, Iterator
 from . import __version__
 from ._loading import defined_in, load_module
 from ._text import message
-from .generate import GenerationError
 
 _SKIP = re.compile(r"(tests?|testing|conftest|__main__|setup|test_.*|.*_test|benchmarks?)$")
 _EXTENSIONS = tuple(importlib.machinery.EXTENSION_SUFFIXES)
@@ -172,12 +171,14 @@ def _add_compiled(found: _Found, name: str, module: types.ModuleType) -> None:
 
 
 def _compiled_members(found: _Found) -> dict[str, dict[str, Any]]:
-    """What each compiled module has to compare. Python functions it only imported don't count, and
-    something that several modules share belongs to the one it names as its own, or the first."""
+    """What each compiled module has to compare. What it only imported (functools.partial, Python
+    functions) doesn't count, and something that several of them share belongs to the one it names
+    as its own, or the first."""
+    compiled = {id(m) for m in found.compiled.values()}
     out: dict[str, dict[str, Any]] = {name: {} for name in found.compiled}
     owner: dict[int, str] = {}
     everything = [(name, attr, value) for name, mod in found.compiled.items() for attr, value in _public(mod).items()
-                  if not isinstance(value, types.FunctionType)]
+                  if not isinstance(value, types.FunctionType) and not _imported(value, name, compiled)]
     for name, _, value in everything:
         if id(value) not in owner or getattr(value, "__module__", None) == name:
             owner[id(value)] = name
@@ -185,6 +186,16 @@ def _compiled_members(found: _Found) -> dict[str, dict[str, Any]]:
         if owner[id(value)] == name:
             out[name][attr] = value
     return out
+
+
+def _imported(value: Any, into: str, compiled: set[int]) -> bool:
+    """Whether a compiled module has this only because it imported it from another package."""
+    home = getattr(value, "__module__", None)
+    if not isinstance(home, str) or home.split(".")[0] == into.split(".")[0]:
+        return False
+    module = sys.modules.get(home)
+    return module is not None and id(module) not in compiled \
+        and getattr(module, getattr(value, "__name__", ""), None) is value
 
 
 def _public(module: types.ModuleType) -> dict[str, Any]:
@@ -245,7 +256,7 @@ def _pair(ref: types.ModuleType, impl: types.ModuleType, ref_name: str, impl_nam
 def _uses_compiled(obj: Any, found: _Found) -> bool:
     """Whether Python code hands its work to the compiled module: a wrapper, not an original."""
     modules = {id(m) for m in found.compiled.values()}
-    members = {id(v) for m in found.compiled.values() for v in _public(m).values()}
+    members = {id(v) for by_name in _compiled_members(found).values() for v in by_name.values()}
     if isinstance(obj, type):
         if any(id(klass) in members for klass in obj.__mro__):
             return True
@@ -273,7 +284,7 @@ def _input_problem(ref: Any, impl: Any) -> str:
             _plan([ref, impl], None, ())
         else:
             _generate_cases(ref, impl, 5, 0, None, None, None)
-    except (GenerationError, ValueError) as exc:
+    except Exception as exc:  # noqa: BLE001 - whatever is odd about one function, the others matter
         text = re.split(r"(?:;|\.) (?:pass|Pass|Annotate|Add) ", " ".join(str(exc).split()))[0]
         return text if text.startswith(ref.__name__) else f"{ref.__name__}: {text}"
     return ""

@@ -40,12 +40,17 @@ fast.__file__ = "_fast.abi3.so" if sys.platform != "win32" else "_fast.pyd"
 for f in (add, shout, untyped, wrapped):
     setattr(fast, f.__name__, Builtin(f))
 fast.helper = helper  # a Python function it imported
+import functools; fast.partial = functools.partial  # and something of the standard library
+for c in (Counter, NeedsHelp, PkgError):
+    c.__module__ = fast.__name__
 fast.Counter, fast.NeedsHelp, fast.PkgError, fast.VERSION, fast._private = Counter, NeedsHelp, PkgError, 1, add
 sys.modules[fast.__name__] = fast
 '''
 PYTHON = '''
 from . import _fast
-def add(a: int, b: int) -> int: return a + b
+from functools import partial
+def add(a: int, b: int) -> int: return partial(int.__add__, a)(b)
+def partial_(x): return x
 def shout(s: str) -> str: return s.upper() if s != "abc" else "?"
 def untyped(x): return x
 def helper(x: int) -> int: return x
