@@ -49,6 +49,19 @@ pip install rustparity
 
 The only runtime dependency is `numpy`.
 
+## Start in one command
+
+If your package ships both versions (a Python fallback next to the compiled module), its name is enough:
+
+```console
+$ rustparity init jellyfish
+wrote test_parity.py
+  jellyfish._rustyfish vs jellyfish._jellyfish: 10 functions
+now run: pytest test_parity.py
+```
+
+`init` pairs the functions and classes of every compiled module with the Python code that defines the same names, and writes a pytest file you can edit. Python functions that only call the compiled ones are left out, and functions for which no input can be generated get a commented line where you fill some in. Nothing is called while it looks. If the originals live somewhere else, name both sides: `rustparity init reference.py my_ext`.
+
 ## What it compares
 
 | Type | How |
@@ -115,6 +128,25 @@ rustparity.check(ref, impl, inputs=st.tuples(st.integers(), st.text()))  # or on
 Inputs are deep-copied before each call, so an implementation that mutates its arguments can't affect the other one. Changing an argument in place is still compared, though: see [In-place changes](#in-place-changes).
 
 If a run compares nothing, the report says so with a `WARNING`: for example when no cases ran, or when every case raised the same exception in both implementations (usually a sign that the inputs don't fit the function).
+
+## Deep search
+
+200 random inputs rarely reach the branch behind `if len(xs) > 40 and xs[0] == 7`. With a time limit, rustparity goes on after the usual cases and looks for such inputs until the time is up:
+
+```bash
+rustparity reference.py:parse my_ext:parse --time 60
+```
+
+```python
+rustparity.check(reference.parse, my_ext.parse, search_time=60)
+```
+
+It watches which lines and branches of the Python code run. An input that reaches a new one is kept and changed a little, again and again, and the numbers and strings that the Python code mentions are tried too, so each step gets further into the code. When there is no Python code to watch (both sides are compiled), inputs that give a new kind of result are kept instead.
+
+- `scan --time 60` shares the time between the functions; `check_class(..., search_time=60)` searches for call sequences; `pytest --rustparity-time 60` gives every parity test that long.
+- With `inputs=` (or `--replay`), the search starts from your inputs. Values that come from a Hypothesis strategy are always drawn from it, never changed.
+- It ends early when the report is full (`max_reported`) or no new inputs are left. A single call is never interrupted, so a slow function can take longer.
+- The usual cases stay the same for a `seed`. How far the search gets depends on the speed of the machine, so keep the input it reports, for example as a test with `inputs=[...]`.
 
 ## Shrinking
 
@@ -345,7 +377,7 @@ def test_softmax(parity):
     parity.check(reference.softmax, my_ext.softmax, rtol=1e-9)
 ```
 
-Failing tests show the full report, including the shrunk input. Raise or lower the effort from the command line without touching code: `pytest --rustparity-n 2000 --rustparity-seed 7`. Plain `assert_parity(ref, impl, ...)` still works too.
+Failing tests show the full report, including the shrunk input. `parity.check_class(...)` does the same for classes. Raise or lower the effort from the command line without touching code: `pytest --rustparity-n 2000 --rustparity-seed 7 --rustparity-time 30`. Plain `assert_parity(ref, impl, ...)` still works too.
 
 ## CLI
 
@@ -358,13 +390,39 @@ rustparity class reference.py:Counter my_ext:Counter --steps 30     # a class an
 rustparity reference.py:parse my_ext:parse --replay calls/parse.calls  # replay recorded real calls
 rustparity scan my_ext my_ext --ref-python old/bin/python          # this version against an older one
 rustparity api reference.py my_ext                                 # names and signatures only
+rustparity reference.py:parse my_ext:parse --time 60               # search for failing inputs for a minute
+rustparity init my_package                                         # write test_parity.py for a package
 ```
 
-Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h`, `rustparity scale -h`, `rustparity class -h` or `rustparity api -h` to see all options. Common ones are `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--no-mutation-check`, `--ref-python PYTHON`, `--format {text,markdown,json}` and `-o FILE`.
+Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h`, `rustparity scale -h`, `rustparity class -h`, `rustparity api -h` or `rustparity init -h` to see all options. Common ones are `--time SECONDS`, `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--no-mutation-check`, `--ref-python PYTHON`, `--format {text,markdown,json}` and `-o FILE`.
 
 ## In CI: reports for pull requests
 
-The CLI can print the report as Markdown or JSON, and write it to a file:
+This repository is also a GitHub Action. It runs rustparity and writes the report to the pull request, in one comment that every new push updates:
+
+```yaml
+name: Parity
+on: pull_request
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write   # for the comment
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install .   # builds and installs your extension
+      - uses: CoshkaX/rustparity@v0.7.0
+        with:
+          args: scan reference.py my_ext --time 60 --rtol 1e-9
+```
+
+`args` is a rustparity command without the word `rustparity`; put several on separate lines. The step fails when any of them finds a difference. Other inputs: `comment: "false"` for no comment, `name` for the title (give each its own if several jobs use the action), `working-directory`, and `python` when your extension is not installed in the `python` on `PATH`. For pull requests from forks GitHub gives a read-only token, so there the report is only on the run's summary page.
+
+Without the action, the CLI can print the report as Markdown or JSON, and write it to a file:
 
 ```bash
 rustparity reference.py:softmax my_ext:softmax -n 500 --format markdown -o parity.md

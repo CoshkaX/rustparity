@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+- **Deep search.** `check(..., search_time=60)`, `scan`, `check_class` and `--time 60` go on looking for failing inputs after the usual cases until the time is up. Inputs that make the Python code run new lines or branches are kept and changed step by step, with the constants in the code mixed in, so rare branches are reached that random inputs miss. In pytest: `--rustparity-time SECONDS`.
+- **`rustparity init PACKAGE`** finds the compiled functions and classes of a package that also have a Python version and writes a ready pytest file for them. `rustparity init REF IMPL` does it for two given modules.
+- **GitHub Action.** `uses: CoshkaX/rustparity@v0.7.0` runs rustparity in a workflow and writes the report as one comment on the pull request, updated by every push.
+- `check` and `check_class` also take `"module:name"` or `"file.py:name"` strings, and the pytest fixture has `parity.check_class`.
+- When the reference has no type hints and the implementation's signature is only `(*args, **kwargs)`, both were called without arguments and the raised errors counted as matches. It is now an error that asks for inputs, as for other functions without hints.
+
 ## 0.6.4 B
 A "B" release is a big update within the same series. The package version on PyPI is 0.6.4.
 

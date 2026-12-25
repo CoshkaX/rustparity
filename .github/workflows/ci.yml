@@ -55,8 +55,18 @@ jobs:
       - run: pip install examples/rust_example/dist/*.whl
       - run: python parity_check.py
         working-directory: examples/rust_example
-      - name: Parity gate (adds a table to the job summary)
-        run: rustparity reference.py:softmax rp_example:softmax -n 500 --rtol 1e-9 --atol 1e-12 --no-special-floats
+      - name: Parity gate, through the action of this repository (adds the reports to the job summary)
+        uses: ./
+        with:
+          working-directory: examples/rust_example
+          comment: "false"
+          args: |
+            reference.py:softmax rp_example:softmax -n 500 --rtol 1e-9 --atol 1e-12 --no-special-floats
+            scan reference.py rp_example --exclude mean --time 10 --rtol 1e-9 --atol 1e-12 --no-special-floats
+      - name: Write the tests with init and run them (mean is broken on purpose)
+        run: |
+          rustparity init reference.py rp_example -o init/test_parity.py
+          pytest -p no:cacheprovider init/test_parity.py -k "softmax or dot"
         working-directory: examples/rust_example
       - name: Scan the whole module, also from 8 threads at once (mean is broken on purpose, so it is excluded)
         run: rustparity scan reference.py rp_example --exclude mean -n 300 --rtol 1e-9 --atol 1e-12 --no-special-floats --threads 8
@@ -67,3 +77,36 @@ jobs:
       - name: pytest plugin
         run: pytest -p no:cacheprovider test_parity.py
         working-directory: examples/rust_example
+  action:
+    # the action itself on every system; a difference must fail the step
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: ./
+        id: same
+        with:
+          comment: "false"
+          args: |
+            examples/rust_example/reference.py:dot examples/rust_example/reference.py:dot --time 2
+            scan examples/rust_example/reference.py examples/rust_example/reference.py
+      - run: python -c "import pathlib, sys; assert '✅' in pathlib.Path(sys.argv[1]).read_text('utf-8')" "$REPORT"
+        shell: bash
+        env:
+          REPORT: ${{ steps.same.outputs.report }}
+      - uses: ./
+        id: different
+        continue-on-error: true
+        with:
+          comment: "false"
+          args: examples/rust_example/reference.py:mean builtins:sum
+      - run: test "$OUTCOME" = failure
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.different.outcome }}

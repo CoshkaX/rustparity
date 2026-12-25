@@ -1,0 +1,54 @@
+name: rustparity
+description: Check that a Rust (PyO3) port behaves like its Python original, and write the result to the pull request.
+author: CoshkaX
+branding:
+  icon: check-circle
+  color: orange
+
+inputs:
+  args:
+    description: >-
+      What to run, as on the command line without the word "rustparity", for example
+      "scan reference.py my_ext --time 60". One command per line.
+    required: true
+  comment:
+    description: >-
+      Write the report as a comment on the pull request (one comment, updated by every run). The job
+      needs "permissions: pull-requests: write". The report is on the run's summary page either way.
+    default: "true"
+  name:
+    description: Title of the report. Give each its own if several jobs or steps use this action.
+    default: ""
+  working-directory:
+    description: Folder to run in.
+    default: "."
+  python:
+    description: The Python that has your extension installed.
+    default: python
+
+outputs:
+  report:
+    description: Path of a Markdown file with the whole report.
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install rustparity
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        RUSTPARITY_PYTHON: ${{ inputs.python }}
+      run: '"$RUSTPARITY_PYTHON" -m pip install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"'
+    - name: Compare
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        # as environment variables, never pasted into the script: they can't break out of it
+        RUSTPARITY_PYTHON: ${{ inputs.python }}
+        RUSTPARITY_ARGS: ${{ inputs.args }}
+        RUSTPARITY_COMMENT: ${{ inputs.comment }}
+        RUSTPARITY_NAME: ${{ inputs.name }}
+        RUSTPARITY_TOKEN: ${{ github.token }}
+      run: '"$RUSTPARITY_PYTHON" "$GITHUB_ACTION_PATH/action/run.py"'
