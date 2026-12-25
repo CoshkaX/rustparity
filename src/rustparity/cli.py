@@ -5,6 +5,8 @@
     rustparity scale REF IMPL [--sizes ...]      find the input size where IMPL starts to win
     rustparity class REF IMPL [...]              compare a class and its port through method calls
     rustparity api REF IMPL [...]                compare the signatures of two modules, classes or functions
+    rustparity init PACKAGE                      write a pytest file that compares PACKAGE's compiled code
+                                                 with its Python version
 
 REF / IMPL are ``module:function`` or ``path/to/file.py:function``; modules are
 ``module`` or ``path/to/file.py``. ``check`` is the default, so the 0.x form
@@ -25,7 +27,7 @@ from .remote import RemoteError
 from . import __version__
 from .generate import GenConfig
 
-COMMANDS = ("check", "scan", "scale", "class", "api")
+COMMANDS = ("check", "scan", "scale", "class", "api", "init")
 
 
 def load(spec: str) -> Callable:  # kept for backwards compatibility
@@ -99,7 +101,7 @@ def _parser(command: str) -> argparse.ArgumentParser:
             prog="rustparity [check]",
             description="Check a Rust (PyO3) port against its Python reference. "
                         "Other commands: 'rustparity scan -h', 'rustparity scale -h', 'rustparity class -h', "
-                        "'rustparity api -h'.")
+                        "'rustparity api -h', 'rustparity init -h'.")
         p.add_argument("ref", help="reference implementation, module:function or file.py:function")
         p.add_argument("impl", help="candidate implementation, same format")
         p.add_argument("--replay", metavar="FILE",
@@ -151,6 +153,18 @@ def _parser(command: str) -> argparse.ArgumentParser:
         p.add_argument("-o", "--output", help="also write the report to this file (in --format)")
         p.add_argument("--version", action="version", version=f"rustparity {__version__}")
         _python_opts(p)
+    elif command == "init":
+        p = argparse.ArgumentParser(prog="rustparity init",
+                                    description="Find the compiled functions and classes of PACKAGE that also have "
+                                                "a Python version, and write a pytest file that compares them.")
+        p.add_argument("package", help="an installed package, or the module with the Python originals "
+                                       "(also file.py) when IMPL is given")
+        p.add_argument("impl", nargs="?", help="the compiled module, when it is not part of PACKAGE")
+        p.add_argument("-o", "--output", metavar="FILE",
+                       help="the file to write, - for the screen (default: tests/test_parity.py if there is a "
+                            "tests folder here, otherwise test_parity.py)")
+        p.add_argument("--force", action="store_true", help="replace the file if it exists")
+        p.add_argument("--version", action="version", version=f"rustparity {__version__}")
     else:
         p = argparse.ArgumentParser(prog="rustparity scale",
                                     description="Time both implementations across input sizes and find the "
@@ -179,6 +193,8 @@ def main(argv: list[str] | None = None) -> int:
     sys.path.insert(0, str(Path.cwd()))
 
     try:
+        if command == "init":
+            return _init(args)
         report, ok = _run(command, args)
     except (ImportError, FileNotFoundError, AttributeError, ValueError, TypeError, RemoteError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -203,6 +219,38 @@ def main(argv: list[str] | None = None) -> int:
         with open(summary, "a", encoding="utf-8", errors="backslashreplace") as fh:
             fh.write(report.to_markdown() + "\n")
     return 0 if ok else 1
+
+
+def _init(args: argparse.Namespace) -> int:
+    from ._init import count, find_pairs, pair_of, render, shown_path
+    screen = args.output == "-"
+    path = Path(args.output) if args.output else Path("tests" if Path("tests").is_dir() else "", "test_parity.py")
+    if not screen and path.exists() and not args.force:
+        raise ValueError(f"{path} already exists; --force replaces it, -o writes another file")
+    pairs, notes = pair_of(args.package, args.impl) if args.impl else find_pairs(args.package)
+    command = " ".join(["rustparity init", args.package, *([args.impl] if args.impl else [])])
+    text = render(pairs, command, None if screen else path)
+    if screen:
+        _write_stdout(text)
+        return 0
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"cannot write {path}: {exc}") from None
+    out = [f"wrote {path}"]
+    for pair in pairs:
+        ready = [n for n in pair.functions + pair.classes if n not in pair.no_inputs]
+        out.append(f"  {pair.impl} vs {pair.ref}: {count(pair)}"
+                   + (f" (no inputs yet for {len(pair.no_inputs)} of them, see the file)" if pair.no_inputs else ""))
+        if not ready:
+            out.append("  nothing is compared until you give inputs there")
+    out += [f"  left out: {note}" for note in notes[:10]]
+    if len(notes) > 10:
+        out.append(f"  ... and {len(notes) - 10} more")
+    out.append(f"now run: pytest {shown_path(path)}")
+    _write_stdout("\n".join(out) + "\n")
+    return 0
 
 
 def _write_stdout(text: str) -> None:

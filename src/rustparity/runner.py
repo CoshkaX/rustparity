@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from ._errors import ExceptionRule, is_result
 from .compare import Difference, Tolerance, compare
 from ._hypothesis import draw, is_strategy
+from ._loading import load_callable
 from ._stubs import require_stub
 from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
@@ -484,8 +485,8 @@ def _name(fn: Callable) -> str:
 
 
 def check(
-    ref: Callable,
-    impl: Callable,
+    ref: Callable | str,
+    impl: Callable | str,
     inputs: Iterable[Any] | None = None,
     *,
     n: int = 200,
@@ -514,6 +515,8 @@ def check(
 ) -> Report:
     """Compare ``impl`` against the reference ``ref``.
 
+    ref, impl: the functions, or where to load them from: ``"module:function"`` or
+        ``"path/to/file.py:function"``, as on the command line.
     inputs: iterable of cases. A ``tuple`` is positional args, a ``Case`` gives
         args + kwargs, anything else is a single argument. If omitted, ``n`` cases
         are generated from ``ref``'s type hints (seeded by ``seed``); when ``ref`` has none,
@@ -548,6 +551,7 @@ def check(
         passed since the start. Inputs that make the Python code run new lines or branches are
         changed little by little to get further. With ``inputs=``, it starts from those.
     """
+    ref, impl = (load_callable(fn) if isinstance(fn, str) else fn for fn in (ref, impl))
     _check_callable(ref, impl)
     search_time = check_seconds(search_time)
     rule = ExceptionRule.of(exceptions, exception_map)
@@ -749,8 +753,12 @@ def _generate_cases(ref: Callable, impl: Callable, n: int, seed: int, config: Ge
                            and "names parameters" not in str(first)):
             raise
         try:
+            if not _param_plan(impl, stub, provided or ()):
+                raise first  # `(*args, **kwargs)` says nothing: don't call them without arguments
             return list(cases_from_signature(impl, n, seed, config, stub=stub, provided=provided)), impl
         except (GenerationError, ValueError) as second:
+            if second is first:
+                raise
             if "names parameters" in str(first) and "names parameters" in str(second):
                 raise ValueError(f"`strategies=` names parameters that neither function has: {first}; "
                                  f"{second}") from None

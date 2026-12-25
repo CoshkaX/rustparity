@@ -12,6 +12,7 @@ from typing import Any, Callable
 import pytest
 
 from . import _pytest_state
+from .classes import check_class
 from .runner import Report, check
 
 
@@ -42,6 +43,14 @@ class _Fixture:
         """Run :func:`rustparity.check`; fail the test with the full report on any mismatch."""
         kwargs.setdefault("bench", False)
         report = check(ref, impl, inputs, **_pytest_state.apply(kwargs))
+        if not report.ok:
+            pytest.fail(str(report), pytrace=False)
+        return report
+
+    def check_class(self, ref_cls: type | str, impl_cls: type | str, **kwargs: Any) -> Report:
+        """The same for :func:`rustparity.check_class`; ``--rustparity-n`` counts sequences."""
+        kwargs.setdefault("bench", False)
+        report = check_class(ref_cls, impl_cls, **_pytest_state.apply(kwargs))
         if not report.ok:
             pytest.fail(str(report), pytrace=False)
         return report

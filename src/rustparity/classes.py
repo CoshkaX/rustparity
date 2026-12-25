@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from ._errors import ExceptionRule, is_result
 from ._hypothesis import draw, is_strategy
+from ._loading import load_callable
 from ._stubs import require_stub
 from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
@@ -93,6 +94,8 @@ def _plan(targets: list[Callable], stub: Any, provided: Iterable[str]) -> list:
     for target in targets:
         try:
             plan = _param_plan(target, stub, provided)
+            if not plan and first is not None:
+                break  # the implementation's `(*args, **kwargs)` says nothing about the arguments
             probe = Generator(0)
             for _, _, hint, _ in plan:  # a hint without a generator (Callable, say) fails here, not mid-run
                 if hint is not _PROVIDED:
@@ -107,8 +110,8 @@ def _plan(targets: list[Callable], stub: Any, provided: Iterable[str]) -> list:
 
 
 def check_class(
-    ref_cls: type,
-    impl_cls: type,
+    ref_cls: type | str,
+    impl_cls: type | str,
     *,
     n: int = 100,
     steps: int = 20,
@@ -137,6 +140,7 @@ def check_class(
 ) -> Report:
     """Compare ``impl_cls`` against ``ref_cls`` with ``n`` random sequences of ``steps`` method calls.
 
+    ref_cls, impl_cls: the classes, or where to load them from: ``"module:Class"``.
     methods: the methods to call; by default every public method of ``ref_cls`` that ``impl_cls``
         also has (minus ``exclude``). Arguments are generated from the methods' type hints, or from
         the implementation's or a ``.pyi`` stub's when the reference has none.
@@ -151,6 +155,7 @@ def check_class(
     Other options work as in :func:`rustparity.check`.
     """
     from .remote import is_remote
+    ref_cls, impl_cls = (load_callable(c) if isinstance(c, str) else c for c in (ref_cls, impl_cls))
     if is_remote(ref_cls) or is_remote(impl_cls):
         raise TypeError("check_class can't drive a class of another Python process (in_python); compare "
                         "its methods with in_python(python, 'module:Class.method') or its API with api_diff")
