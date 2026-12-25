@@ -26,7 +26,7 @@ from ._stubs import require_stub
 from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .compare import Difference, Tolerance, _field_names, _short, compare
-from .generate import Case, GenConfig, GenerationError, Generator, _PROVIDED, _case_from_plan, _param_plan, fingerprint
+from .generate import Case, GenConfig, GenerationError, Generator, _PROVIDED, _case_from_plan, _param_plan, fingerprint, says_nothing
 from .runner import _FILL_UP, Mismatch, Report, _copy_inputs, _name, _to_case, _verdict, _without_input
 from ._search import Entry, Search, check_seconds, outcome
 from .shrink import shrink_case
@@ -94,8 +94,8 @@ def _plan(targets: list[Callable], stub: Any, provided: Iterable[str]) -> list:
     for target in targets:
         try:
             plan = _param_plan(target, stub, provided)
-            if not plan and first is not None:
-                break  # the implementation's `(*args, **kwargs)` says nothing about the arguments
+            if first is not None and says_nothing(target, plan):
+                break
             probe = Generator(0)
             for _, _, hint, _ in plan:  # a hint without a generator (Callable, say) fails here, not mid-run
                 if hint is not _PROVIDED:

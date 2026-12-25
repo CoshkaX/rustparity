@@ -26,7 +26,7 @@ from ._stubs import require_stub
 from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .remote import is_remote
-from .generate import Case, GenConfig, GenerationError, _param_plan, cases_from_signature, fingerprint
+from .generate import Case, GenConfig, GenerationError, _param_plan, cases_from_signature, fingerprint, says_nothing
 from .shrink import shrink_case
 from ._search import Entry, Search, check_seconds, outcome
 
@@ -783,8 +783,8 @@ def _generate_cases(ref: Callable, impl: Callable, n: int, seed: int, config: Ge
                            and "names parameters" not in str(first)):
             raise
         try:
-            if not _param_plan(impl, stub, provided or ()):
-                raise first  # `(*args, **kwargs)` says nothing: don't call them without arguments
+            if says_nothing(impl, _param_plan(impl, stub, provided or ())):
+                raise first
             return list(cases_from_signature(impl, n, seed, config, stub=stub, provided=provided)), impl
         except (GenerationError, ValueError) as second:
             if second is first:
@@ -824,7 +824,10 @@ def _input_maker(search: Search, cases: list[Case], plan: list | None, strategy:
 def _draw_forever(strategy: Any, seed: int) -> Iterator[tuple[Any]]:
     """Values of a Hypothesis strategy, each in a 1-tuple; ends if the strategy gives none."""
     for k in count(1):
-        values = draw(strategy, 100, seed + 1_000_003 * k)
+        try:
+            values = draw(strategy, 100, seed + 1_000_003 * k)
+        except ValueError:  # nothing got through the strategy's filters this time
+            return
         if not values:
             return
         yield from ((v,) for v in values)

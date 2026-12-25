@@ -450,3 +450,19 @@ def test_warning_about_few_values_counts_values_not_shares():
     assert "rests on few" in str(check(parse, parse, bench=False))
     report = check(parse, parse, search_time=1, bench=False)
     assert report.n_cases - report.n_both_raised > 20 and not report.warnings
+
+
+def test_star_args_are_not_a_reason_to_call_without_arguments():
+    from rustparity.generate import GenerationError
+
+    class Ref:
+        def f(self, x):
+            return x
+
+    class Impl:
+        def f(self, *args):
+            return args[0]
+    with pytest.raises(GenerationError, match="without type hints"):
+        check(lambda x: x, lambda *args: args[0])
+    assert "methods skipped" in str(check_class(Ref, Impl))
+    assert check(type("NoSignature", (), {"__call__": lambda self: 3, "__signature__": 5})(), lambda: 3).ok

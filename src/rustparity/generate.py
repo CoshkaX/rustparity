@@ -827,6 +827,12 @@ def _param_plan(fn: Callable, stub: Any = None, provided: Any = ()) -> list[tupl
     return plan
 
 
+def says_nothing(fn: Callable, plan: list) -> bool:
+    """Whether a function has no plan only because it takes ``(*args, **kwargs)``: calling it
+    without arguments would just raise an error."""
+    return not plan and _runtime_params(fn)[3]
+
+
 def _required_param_hints(fn: Callable, stub: Any = None) -> tuple[list[Any], dict[str, Any]]:
     """Type hints of the required parameters: (positional, keyword-only by name)."""
     plan = _param_plan(fn, stub)
