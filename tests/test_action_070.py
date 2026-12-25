@@ -74,10 +74,10 @@ def job(tmp_path, github):
     (work / "act_ref.py").write_text("import os\ndef f(x: int) -> int: return x\n"
                                      "def g(x: int) -> int: return x\n"
                                      "def token(x: int) -> bool: return any('SECRET' in v for v in os.environ.values())\n"
-                                     "def print_command(x: int) -> int:\n    print('::error::from the code'); return 0\n")
+                                     "def print_command(x: int) -> int:\n    print('::error::from the code'); return 0\n", encoding="utf-8")
     (work / "act_impl.py").write_text("def f(x): return x\ndef g(x): return x if x != 5 else 'ç\\u20ac😀'\n"
-                                      "def token(x): return False\ndef print_command(x): return 0\n")
-    (work / "json.py").write_text("raise RuntimeError('the folder must not shadow the standard library')\n")
+                                      "def token(x): return False\ndef print_command(x): return 0\n", encoding="utf-8")
+    (work / "json.py").write_text("raise RuntimeError('the folder must not shadow the standard library')\n", encoding="utf-8")
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"pull_request": {"number": 7}}))
 

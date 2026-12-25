@@ -308,6 +308,34 @@ def _failure_dict(m: Mismatch) -> dict:
             "shrunk_from": repr(m.original) if m.original is not None else None, "similar": m.similar}
 
 
+def _listed(shown: dict[tuple[str, str], Mismatch], mismatch: Mismatch, group: bool) -> Mismatch | None:
+    """The mismatch already in the report with the same outcome, if any. With ``group``, messages
+    that differ only in the input they quote are the same: "invalid date: 'x'" and "invalid date: 'y'"."""
+    found = shown.get((mismatch.kind, mismatch.detail))
+    if found is None and group and not mismatch.group:
+        found = shown.get((mismatch.kind, _without_input(mismatch)))
+    return found
+
+
+def _without_input(mismatch: Mismatch) -> str:
+    """The detail without numbers and without the arguments that an error message repeats."""
+    text, case = mismatch.detail, mismatch.case
+    if hasattr(case, "steps"):  # a call sequence: the last call failed
+        case = case.steps[-1].case
+    for arg in (*case.args, *case.kwargs.values()):
+        if isinstance(arg, str):
+            forms = [repr(arg), f'"{arg}"', f"'{arg}'", *([arg] if len(arg) > 3 else [])]
+        elif isinstance(arg, (bytes, list, tuple, dict, set, frozenset)):
+            forms = [show(arg)]
+        else:
+            continue
+        for form in forms:
+            text = text.replace(form, "<input>")
+        if isinstance(arg, str) and arg and len(arg) <= 3:  # only as a word of its own: "a" is also in "ValueError"
+            text = re.sub(rf"(?<!\w){re.escape(arg)}(?!\w)", "<input>", text)
+    return _NUMBER.sub("#", text)
+
+
 class _NoMismatch:
     kind = None
 
@@ -641,8 +669,8 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
         owner = None
         if group_mismatches and mismatch.group and mismatch.group in groups:
             owner = groups[mismatch.group]
-        elif mismatch.kind != "value" and (mismatch.kind, mismatch.detail) in shown_details:
-            owner = shown_details[(mismatch.kind, mismatch.detail)]
+        elif mismatch.kind != "value":
+            owner = _listed(shown_details, mismatch, group_mismatches)
         if owner is not None:
             if first_time:
                 owner.similar += 1
@@ -681,8 +709,8 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
                 if shrunk is not None:
                     shrunk.original = case
                     mismatch = shrunk
-        if mismatch.kind != "value" and (mismatch.kind, mismatch.detail) in shown_details:
-            shown_details[(mismatch.kind, mismatch.detail)].similar += 1
+        if mismatch.kind != "value" and (owner := _listed(shown_details, mismatch, group_mismatches)) is not None:
+            owner.similar += 1
             continue
         if group_mismatches and mismatch.group:
             if mismatch.group in groups:  # the shrunk input differs like one already listed
@@ -692,6 +720,7 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
             if group_key_before and group_key_before != mismatch.group:
                 groups.setdefault(group_key_before, mismatch)
         shown_details[(mismatch.kind, mismatch.detail)] = mismatch
+        shown_details.setdefault((mismatch.kind, _without_input(mismatch)), mismatch)
         report.mismatches.append(mismatch)
 
     if search:

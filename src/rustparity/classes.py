@@ -27,7 +27,7 @@ from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .compare import Difference, Tolerance, _field_names, _short, compare
 from .generate import Case, GenConfig, GenerationError, Generator, _PROVIDED, _case_from_plan, _param_plan, fingerprint
-from .runner import _MAX_TIMED, Mismatch, Report, _copy_inputs, _name, _to_case, _verdict
+from .runner import _MAX_TIMED, Mismatch, Report, _copy_inputs, _name, _to_case, _verdict, _without_input
 from ._search import Entry, Search, check_seconds, outcome
 from .shrink import shrink_case
 
@@ -477,7 +477,7 @@ def _run_all(runner: _Runner, sequences: Iterable[CallSequence], report: Report,
                 report.n_both_raised += 1
             continue
         report.n_mismatches += 1
-        key = (m.kind, m.group or _without_numbers(m.detail))
+        key = (m.kind, m.group or _without_input(m))
         if key in shown:
             shown[key].similar += 1
             continue
@@ -490,7 +490,7 @@ def _run_all(runner: _Runner, sequences: Iterable[CallSequence], report: Report,
                 small.original = m.case
                 m = small
             # different failures often shrink to the same one: list it once
-            small_key = (m.kind, m.group or _without_numbers(m.detail))
+            small_key = (m.kind, m.group or _without_input(m))
             twin = shown.get(small_key) or next(
                 (x for x in report.mismatches if fingerprint(x.case) == fingerprint(m.case) and x.kind == m.kind), None)
             if twin is not None:
@@ -501,11 +501,6 @@ def _run_all(runner: _Runner, sequences: Iterable[CallSequence], report: Report,
         shown[key] = m
         report.mismatches.append(m)
     return passing
-
-
-def _without_numbers(text: str) -> str:
-    from .runner import _NUMBER
-    return _NUMBER.sub("#", text)
 
 
 def _shrink(runner: _Runner, failure: Mismatch, budget: int = 400) -> Mismatch | None:

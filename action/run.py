@@ -40,6 +40,7 @@ def run(words: list[str], folder: str) -> tuple[int, str]:
     summary = Path(folder, f"{uuid.uuid4().hex}.md")
     env = {k: v for k, v in os.environ.items() if not k.startswith("RUSTPARITY_")}  # the token is not its business
     env["GITHUB_STEP_SUMMARY"] = str(summary)  # rustparity writes its Markdown report there
+    env.setdefault("PYTHONIOENCODING", "utf-8")  # the log shows UTF-8, also on Windows
     title = shlex.join(["rustparity", *words])
     print(f"::group::{title}")
     pause = uuid.uuid4().hex  # the output of tested code must not be read as commands to the runner

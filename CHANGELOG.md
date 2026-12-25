@@ -6,6 +6,7 @@
 - **`rustparity init PACKAGE`** finds the compiled functions and classes of a package that also have a Python version and writes a ready pytest file for them. `rustparity init REF IMPL` does it for two given modules.
 - **GitHub Action.** `uses: CoshkaX/rustparity@v0.7.0` runs rustparity in a workflow and writes the report as one comment on the pull request, updated by every push.
 - `check` and `check_class` also take `"module:name"` or `"file.py:name"` strings, and the pytest fixture has `parity.check_class`.
+- Failures whose error messages differ only in the input they quote (`invalid date: 'x'`, `invalid date: 'y'`) are listed once with a count, instead of filling the report.
 - When the reference has no type hints and the implementation's signature is only `(*args, **kwargs)`, both were called without arguments and the raised errors counted as matches. It is now an error that asks for inputs, as for other functions without hints.
 
 ## 0.6.4 B

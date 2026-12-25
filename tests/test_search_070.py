@@ -347,3 +347,34 @@ def test_random_module_is_untouched():
     random.seed(5)
     check(magic, magic, search_time=0.1, bench=False)
     assert random.random() == want
+
+
+def test_messages_that_quote_the_input_are_one_failure():
+    def ref(s: str, n: int) -> int:
+        return 0
+
+    def impl(s, n):
+        if len(s) > 12:
+            raise KeyError(f"too long at {n}")
+        if s:
+            raise ValueError(f"cannot parse {s!r} at {n}")
+        return 0
+    report = check(ref, impl, bench=False, shrink=False)
+    assert len(report.mismatches) == 2 and report.n_mismatches > 100
+    assert sum(m.similar + 1 for m in report.mismatches) == report.n_mismatches
+    assert len(check(ref, impl, bench=False, shrink=False, group_mismatches=False).mismatches) == 5
+
+    class Ref:
+        def f(self, s: str) -> int:
+            return 0
+
+    class Impl(Ref):
+        def f(self, s):
+            raise ValueError(f"bad: {s!r}")
+    assert len(check_class(Ref, Impl, bench=False, shrink=False).mismatches) == 1
+
+
+def test_different_messages_stay_apart():
+    def impl(kind: str) -> int:
+        raise KeyError("host" if len(kind) % 2 else "port")
+    assert len(check(lambda kind: 0, impl, ["a", "bb", "ccc"], bench=False, shrink=False).mismatches) == 2
