@@ -194,7 +194,8 @@ class Report:
         elif self.n_both_raised == self.n_cases:
             out.append("every case raised an exception in both implementations, so no return values "
                        "were compared (check the inputs or type hints)")
-        elif self.n_cases >= 20 and self.n_both_raised >= 0.9 * self.n_cases:
+        elif self.n_cases >= 20 and self.n_cases - self.n_both_raised <= 0.1 * (self.n_cases - self.search_cases):
+            # (a deep search on a parser gets mostly errors, and still thousands of values)
             out.append(f"only {self.n_cases - self.n_both_raised} of {self.n_cases} cases returned a value "
                        f"(the rest raised the same exception in both), so this result rests on few "
                        f"comparisons; pass `inputs=` that fit the function")

@@ -319,6 +319,18 @@ def test_infer():
         infer(odd)
 
 
+def test_given_arrays_keep_dtype_and_dimensions():
+    seen = set()
+
+    def ref(a, b, c):
+        seen.add((a.dtype, a.ndim, b.dtype, b.ndim, c.dtype))
+        return a.sum()
+    first = (np.ones((2, 3), np.int16), np.float32([1, 2]), np.array(["x"]))
+    assert check(ref, lambda a, b, c: a.sum(), [first], search_time=0.5, bench=False).search_cases > 50
+    assert seen == {(np.dtype("i2"), 2, np.dtype("f4"), 1, np.dtype("<U1"))}
+    assert infer(np.array(1.5)) == np.ndarray[tuple[()], np.dtype[np.float64]]
+
+
 def test_slow_functions_do_not_run_away():
     """2**n steps: fine for the usual 16 elements, endless for 64."""
     def subsets(xs: list[int]) -> int:
@@ -428,3 +440,13 @@ def test_odd_objects_in_the_module_do_not_stop_the_search():
         def f(self, x: int) -> int:
             return x
     assert check_class(Ref, Ref, search_time=0.1).ok
+
+
+def test_warning_about_few_values_counts_values_not_shares():
+    def parse(s: str) -> int:
+        if s[:1] != "a":
+            raise ValueError
+        return len(s)
+    assert "rests on few" in str(check(parse, parse, bench=False))
+    report = check(parse, parse, search_time=1, bench=False)
+    assert report.n_cases - report.n_both_raised > 20 and not report.warnings

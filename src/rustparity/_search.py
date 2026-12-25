@@ -454,8 +454,8 @@ def infer(v: Any) -> Any:
         return types.GenericAlias(tuple, tuple(map(infer, v))) if v else _KEEP
     if kind is dict:
         return types.GenericAlias(dict, (_common(v), _common(v.values())))
-    if isinstance(v, np.ndarray) and kind is np.ndarray:
-        return np.ndarray
+    if kind is np.ndarray and v.dtype.kind in "iufb":  # others like it: the same dtype and dimensions
+        return np.ndarray[types.GenericAlias(tuple, (int,) * v.ndim), np.dtype[v.dtype.type]]
     if isinstance(v, enum.Enum):
         return kind
     return _KEEP
