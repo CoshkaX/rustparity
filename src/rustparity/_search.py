@@ -199,7 +199,7 @@ def constants(functions: Iterable[Any]) -> dict[type, list]:
         except (ValueError, AttributeError):
             continue
         if isinstance(fn, type):
-            package = fn.__module__.split(".")[0]
+            package = str(fn.__module__).split(".")[0]
             for klass in fn.__mro__:
                 if str(klass.__module__).split(".")[0] == package:
                     todo += [getattr(m, "__func__", getattr(m, "fget", m)) for m in vars(klass).values()]
@@ -485,6 +485,7 @@ class Entry:
 _LONGEST = 64  # inputs grow up to this length when the default max_len is in use
 _QUICK = 0.02  # ... and only while no call takes longer than this many seconds
 _GROW_EVERY = 200  # inputs
+_BIGGEST = 2_000  # values in one input: one nested list at each level adds up
 _STUCK = 5_000  # inputs in a row that were all tried before: there are no more
 
 
@@ -497,7 +498,11 @@ class Search:
         self.seconds = seconds
         self.gen = Generator(random.Random(f"search-{seed}").getrandbits(64), config)
         self.base = self.gen.cfg
-        self.mutator = Mutator(self.gen, constants(functions))
+        try:
+            consts = constants(functions)
+        except Exception:  # noqa: BLE001 - objects in the module that raise when looked at
+            consts = {int: [], float: [], str: [], bytes: []}
+        self.mutator = Mutator(self.gen, consts)
         self.coverage = Coverage()
         self.reached_code: list[Entry] = []  # inputs that ran new lines or branches
         self.reached_result: list[Entry] = []  # inputs with a new kind of result
@@ -634,6 +639,8 @@ class Search:
         args, kwargs = list(entry.case.args), dict(entry.case.kwargs)
         slots: list[tuple[Any, Any]] = [*((args, i) for i in range(len(args))), *((kwargs, k) for k in kwargs)]
         hints = _slot_hints(plan, args, kwargs)
+        if not entry.typevars and any(map(_has_typevar, hints)):
+            return None  # AnyStr: not known which type it stood for, and a mix would be wrong
         free = [i for i, h in enumerate(hints) if h is not _PROVIDED and h is not _KEEP]
         if not free:
             return None
@@ -646,7 +653,36 @@ class Search:
                 where[key] = copy.deepcopy(other[other_key])
             else:
                 where[key] = self.mutator.value(where[key], hints[i])
+        limit = max(_BIGGEST, 2 * _size((entry.case.args, entry.case.kwargs)))
+        if _size((args, kwargs), limit) >= limit:
+            return None  # nested containers would double at every level, again and again
         return Case(tuple(args), kwargs)
+
+
+def _has_typevar(hint: Any) -> bool:
+    return isinstance(hint, typing.TypeVar) or any(map(_has_typevar, typing.get_args(hint)))
+
+
+def _size(value: Any, limit: float = math.inf, depth: int = 0) -> float:
+    """How many values a value holds, counted up to ``limit``. Nested too deeply counts as infinite:
+    copy.deepcopy would not get through it."""
+    if depth > 60:
+        return math.inf
+    inner: Iterable[Any]
+    if isinstance(value, dict):
+        inner = [*value.keys(), *value.values()]
+    elif isinstance(value, (list, tuple, set, frozenset, collections.deque)):
+        inner = value
+    elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+        inner = [getattr(value, f.name, None) for f in dataclasses.fields(value)]
+    else:
+        return 1
+    total: float = 1
+    for item in inner:
+        total += _size(item, limit - total, depth + 1)
+        if total >= limit:
+            break
+    return total
 
 
 def _slot_hints(plan: list | None, args: list, kwargs: dict) -> list:

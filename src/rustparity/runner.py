@@ -654,7 +654,7 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
         mismatch, both_ok = _verdict(ref, case, r_res, i_res, tol, rule, check_mutation)
         if mismatch is None:
             if both_ok:
-                if len(ok_cases) < max(len(cases), _MAX_TIMED):  # a search can add millions
+                if not (search and search.cases) or len(ok_cases) < _FILL_UP:
                     ok_cases.append(case)
             else:
                 report.n_both_raised += 1
@@ -794,7 +794,9 @@ def _generate_cases(ref: Callable, impl: Callable, n: int, seed: int, config: Ge
             raise first from None
 
 
-_MAX_TIMED = 200  # passing cases kept for the benchmark and the thread check when there are fewer in `cases`
+# The benchmark and the thread check use the cases asked for. Only if fewer than this many of them
+# pass are cases of the deep search added.
+_FILL_UP = 20
 
 
 def _input_maker(search: Search, cases: list[Case], plan: list | None, strategy: Any, drawn: bool,

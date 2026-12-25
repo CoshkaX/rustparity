@@ -27,7 +27,7 @@ from ._text import message, show
 from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
 from .compare import Difference, Tolerance, _field_names, _short, compare
 from .generate import Case, GenConfig, GenerationError, Generator, _PROVIDED, _case_from_plan, _param_plan, fingerprint
-from .runner import _MAX_TIMED, Mismatch, Report, _copy_inputs, _name, _to_case, _verdict, _without_input
+from .runner import _FILL_UP, Mismatch, Report, _copy_inputs, _name, _to_case, _verdict, _without_input
 from ._search import Entry, Search, check_seconds, outcome
 from .shrink import shrink_case
 
@@ -245,7 +245,7 @@ def check_class(
         supply = chain(sequences, search.inputs(maker.make))
     with Invoker(run_async, max_items) as invoker, search.coverage if search else nullcontext():
         runner = _Runner(ref_cls, impl_cls, tol, rule, check_mutation, compare_state, invoker)
-        passing = _run_all(runner, supply, report, max_reported, shrink, search, max(n, _MAX_TIMED))
+        passing = _run_all(runner, supply, report, max_reported, shrink, search)
         if search:
             search.report(report)
         if bench and passing:
@@ -453,8 +453,8 @@ def _state_names(obj: Any) -> list[str]:
 
 
 def _run_all(runner: _Runner, sequences: Iterable[CallSequence], report: Report, max_reported: int,
-             shrink: bool, search: Search | None = None, keep: int = 0) -> list[CallSequence]:
-    """Run the sequences and fill in the report. Returns the passing ones, at most ``keep``."""
+             shrink: bool, search: Search | None = None) -> list[CallSequence]:
+    """Run the sequences and fill in the report. Returns the passing ones to time."""
     passing: list[CallSequence] = []
     shown: dict[tuple[str, str], Mismatch] = {}
     budget = 3 * max_reported
@@ -471,7 +471,7 @@ def _run_all(runner: _Runner, sequences: Iterable[CallSequence], report: Report,
             runner.trail = None  # not while shrinking
         if m is None:
             if constructed:
-                if len(passing) < keep:
+                if not (search and search.cases) or len(passing) < _FILL_UP:
                     passing.append(seq)
             else:
                 report.n_both_raised += 1

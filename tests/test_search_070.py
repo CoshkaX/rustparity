@@ -89,7 +89,8 @@ def test_time_is_kept_and_reported():
     report = check(magic, magic, search_time=0.5)
     assert 0.4 < time.monotonic() - start < 10
     assert report.ok and report.n_cases == 200 + report.search_cases
-    assert report.n_timed <= 200
+    assert report.n_timed == 200
+    assert check(magic, magic, n=3, search_time=0.2).n_timed == check(magic, magic, n=0, search_time=0.2).n_timed == 20
     assert "deep search:" in str(report) and "deep search:" in report.to_markdown()
     found = json.loads(report.to_json())["search"]
     assert found["cases"] == report.search_cases and found["stopped_early"] is None
@@ -168,7 +169,7 @@ def test_class_sequences_get_longer():
     assert check_class(Stack, Stack33, bench=False).ok
     report = check_class(Stack, Stack33, **FOUND)
     assert not report.ok and "deep search" in str(report)
-    assert check_class(Stack, Stack, search_time=0.3).n_timed <= 200
+    assert check_class(Stack, Stack, search_time=0.3).n_timed == 100
 
 
 def test_scan_shares_the_time(tmp_path):
@@ -378,3 +379,52 @@ def test_different_messages_stay_apart():
     def impl(kind: str) -> int:
         raise KeyError("host" if len(kind) % 2 else "port")
     assert len(check(lambda kind: 0, impl, ["a", "bb", "ccc"], bench=False, shrink=False).mismatches) == 2
+
+
+@dataclasses.dataclass
+class Tree:
+    value: int
+    children: list["Tree"]
+
+
+def test_nested_inputs_do_not_grow_without_end():
+    from rustparity._search import _size
+    sizes, depths = [], []
+
+    def depth(t):
+        return 1 + max(map(depth, t.children), default=0)
+
+    def ref(t: Tree) -> int:
+        sizes.append(_size(t))
+        depths.append(depth(t))
+        return min(depths[-1], 40)
+    start = time.monotonic()
+    assert check(ref, lambda t: min(depth(t), 40), search_time=3, bench=False).ok
+    assert max(sizes) <= 4000 and max(depths) > 5 and time.monotonic() - start < 20
+    assert _size([1, [2, 3]]) == 5 and _size({"a": (1,)}) == 4 and _size([0] * 100, 10) == 10
+    loop: list = []
+    loop.append(loop)
+    assert _size(loop) == float("inf")
+
+
+def test_type_variables_stay_the_same_type():
+    seen = set()
+
+    def ref(a: typing.AnyStr, b: list[typing.AnyStr]) -> int:
+        seen.add((type(a), *{type(x) for x in b}))
+        return len(a) * len(b)
+    assert check(ref, lambda a, b: len(a) * len(b), search_time=1, bench=False).ok
+    assert seen == {(str,), (bytes,), (str, str), (bytes, bytes)}
+
+
+def test_odd_objects_in_the_module_do_not_stop_the_search():
+    class Odd:
+        def __getattr__(self, name):
+            raise RuntimeError(name)
+
+    class Ref:
+        odd = Odd()
+
+        def f(self, x: int) -> int:
+            return x
+    assert check_class(Ref, Ref, search_time=0.1).ok
