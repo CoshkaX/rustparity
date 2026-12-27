@@ -1,5 +1,6 @@
 """0.7.0: the deep search (search_time= / --time)."""
 
+import gc
 import collections
 import dataclasses
 import enum
@@ -359,7 +360,12 @@ def test_same_seed_same_search():
             return len(xs)
         check(spy, lambda xs, s: len(xs), n=5, seed=seed, search_time=0.3, bench=False)
         return seen
-    a, b, c = run(1), run(1), run(2)
+    gc.collect()
+    gc.disable()  # a finalizer of an earlier test's object is Python code too: it would count as new code
+    try:
+        a, b, c = run(1), run(1), run(2)
+    finally:
+        gc.enable()
     k = min(len(a), len(b), 100)
     assert a[:k] == b[:k] and a[5:k] != c[5:k]
 
