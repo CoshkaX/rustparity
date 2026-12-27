@@ -1,7 +1,7 @@
 """Tolerant, recursive comparison of results from two implementations.
 
 Handles Python scalars, containers, numpy arrays/scalars, and (without
-importing them) torch / jax tensors, CuPy arrays, and pandas / polars frames and series.
+importing them) torch / jax tensors, CuPy arrays, xarray objects, and pandas / polars frames and series.
 """
 
 from __future__ import annotations
@@ -199,6 +199,7 @@ def _unwrap(x: Any) -> Any:
 
 # the most common results, which normalize() and _unwrap() leave alone
 _PLAIN = frozenset({int, float, str, bytes, bool, type(None), list, tuple, dict, set, frozenset})
+_SCALARS = frozenset({int, float, str, bytes, bool, type(None)})
 _DICT_VALUES, _DICT_ITEMS = type({}.values()), type({}.items())
 
 
@@ -208,6 +209,13 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
     else:
         if isinstance(expected, _NP_TIMES) or isinstance(actual, _NP_TIMES):
             return _compare_times(expected, actual, tol, path)
+        if _xarray_type(expected) or _xarray_type(actual):
+            try:
+                return _compare_xarray(expected, actual, tol, path)
+            except Exception as exc:  # noqa: BLE001 - e.g. values in a file that is closed by now
+                if isinstance(exc, RecursionError):
+                    raise
+                return Difference(path, f"not comparable ({type(exc).__name__}: {message(exc)})", expected, actual)
         e, a = _unwrap(normalize(expected)), _unwrap(normalize(actual))
         if type(e) is type(a) and type(e).__name__ in ("NAType", "NaTType"):  # pandas' missing values
             return None if tol.equal_nan else Difference(path, "missing value (equal_nan=False)", e, a)
@@ -331,11 +339,19 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
         d = _compare_ported_object(e, a, tol, path)  # attributes a custom exception class adds
         return None if d is _NOT_PORTED else d
 
+    unclear = ""
     try:
-        equal = bool(e == a)
+        result = e == a
+        equal = _verdict(result)
+        if equal is None:
+            unclear = f"== returns a {type(result).__name__}, not True or False"
     except Exception as exc:  # noqa: BLE001
+        equal, unclear = None, message(exc)
+    if equal is None:
+        if e is a and tol.equal_nan:
+            return None
         d = _compare_ported_object(e, a, tol, path)
-        return d if d is not _NOT_PORTED else Difference(path, f"not comparable ({message(exc)})", e, a)
+        return d if d is not _NOT_PORTED else Difference(path, f"not comparable ({unclear})", e, a)
     if not equal:
         d = _compare_ported_object(e, a, tol, path)
         if d is not _NOT_PORTED:
@@ -345,6 +361,65 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
 
 
 _NOT_PORTED = object()
+
+
+def _verdict(result: Any) -> bool | None:
+    """What the result of ``==`` says; None when it is no yes or no. Libraries that compare element
+    by element return a whole container, which is "true" when it isn't empty, whatever it holds."""
+    if isinstance(result, _BOOLS):
+        return bool(result)
+    t = type(result)
+    if getattr(t, "size", None) is not None and result.size == 1:
+        return bool(result)  # an array with one element
+    return bool(result) if hasattr(t, "__bool__") and not hasattr(t, "__len__") else None
+
+
+def _xarray_type(x: Any) -> str | None:
+    """"DataArray", "Dataset" or "Variable" for xarray's classes and their subclasses."""
+    for klass in type(x).__mro__:
+        if klass.__module__.split(".")[0] == "xarray" and klass.__name__ in ("DataArray", "Dataset", "Variable"):
+            return klass.__name__
+    return None
+
+
+def _xarray_values(x: Any) -> Any:
+    data = x.data
+    if _kind(data)[0] == "dask":
+        data = data.compute()
+    data = normalize(data)
+    return np.asarray(data) if _kind(data)[0] in ("pandas", "xarray") else data
+
+
+def _compare_xarray(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
+    """Dimensions, coordinates and values, like xarray's ``equals()`` but with the tolerances. With
+    ``strict_types`` also names and attributes, like ``identical()``."""
+    e_type, a_type = _xarray_type(e), _xarray_type(a)
+    if e_type != a_type or (tol.strict_types and type(e) is not type(a)):
+        if tol.strict_types or "Dataset" in (e_type, a_type) or (e_type and a_type):
+            return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
+        # a port that returns a plain array: it has no labels to compare
+        return _compare(_xarray_values(e) if e_type else e, _xarray_values(a) if a_type else a, tol, path)
+    if e_type != "Dataset":
+        if e.dims != a.dims:
+            return Difference(path, f"dimensions {e.dims} vs {a.dims}", e, a)
+        d = _compare(_xarray_values(e), _xarray_values(a), tol, path)
+        if d:
+            return d
+    for kind in {"DataArray": ("coords",), "Dataset": ("data_vars", "coords")}.get(e_type, ()):
+        e_names, a_names = list(getattr(e, kind)), list(getattr(a, kind))
+        what = "variables" if kind == "data_vars" else "coordinates"
+        if set(e_names) != set(a_names):
+            return Difference(path, f"{what} differ", sorted(map(show, e_names)), sorted(map(show, a_names)))
+        for name in e_names:
+            x, y = getattr(e, kind)[name].variable, getattr(a, kind)[name].variable
+            d = _compare_xarray(x, y, tol, f"{path}[{name!r}]" if kind == "data_vars" else f"{path}.coords[{name!r}]")
+            if d:
+                return d
+    if tol.strict_types:
+        if e_type == "DataArray" and e.name != a.name:
+            return Difference(f"{path}.name", "names differ", e.name, a.name)
+        return _compare(dict(e.attrs), dict(a.attrs), tol, f"{path}.attrs")
+    return None
 
 
 def _compare_ported_object(e: Any, a: Any, tol: Tolerance, path: str) -> Any:
@@ -826,8 +901,9 @@ def _compare_arrays_quietly(e: Any, a: Any, tol: Tolerance, path: str) -> Differ
         if tol.equal_nan and e.dtype.kind in "mM" and a.dtype.kind in "mM":
             close = close | (np.isnat(e) & np.isnat(a))
     if e.dtype.kind == "O" or a.dtype.kind == "O":
-        # == calls 1, 1.0 and True the same, and 0.0 and -0.0; the rules for single values do not always
-        same = (not tol.strict_types and type(x) is type(y) for x, y in zip(e.flat, a.flat))
+        # == calls 1, 1.0 and True the same, and 0.0 and -0.0; the rules for single values do not always.
+        # And == of a container or another object can be "true" without a match (see _verdict).
+        same = (not tol.strict_types and type(x) is type(y) and type(x) in _SCALARS for x, y in zip(e.flat, a.flat))
         close = np.array(np.asarray(close) & np.fromiter(same, bool, e.size).reshape(e.shape))
     if not close.all() and (e.dtype.kind == "O" or a.dtype.kind == "O"):
         # object arrays (e.g. pandas columns holding None / NaN / strings): compare the

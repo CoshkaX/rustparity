@@ -73,6 +73,7 @@ now run: pytest test_parity.py
 | `numpy.ndarray`, numpy scalars | shape, then `isclose` elementwise; reports the first bad index |
 | `torch.Tensor`, JAX arrays, CuPy arrays | converted to numpy (torch/jax/cupy are never imported by rustparity) |
 | `pandas` / `polars` `DataFrame` and `Series`, Arrow tables and arrays | column names, then column-by-column (the index is not compared) |
+| `xarray` `DataArray` and `Dataset` | dimensions, coordinates and values, like `equals()` but with the tolerances; with `strict_types=True` also names and attributes, like `identical()`. A port may return a plain array in place of a `DataArray` (not with `strict_types=True`) |
 | dataclasses, and objects whose class has no `__eq__` of its own | field by field, with the same tolerance and NaN rules (cycles are compared once) |
 | a port's own class (e.g. a `#[pyclass]`) in place of the reference's `NamedTuple`, dataclass or class of the same name | field by field when `==` says they differ (`#[pyo3(get)]` fields, slots and instance attributes); not with `strict_types=True` |
 | generators and other iterators | a returned iterator is consumed into a list (at most `max_items`, default 100,000) inside the call, so an error raised while iterating counts as an error of the call; an iterator and a list with the same items match unless `strict_types=True`. Iterators nested inside other results are not consumed |
@@ -416,7 +417,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install .   # builds and installs your extension
-      - uses: CoshkaX/rustparity@v0.7.0
+      - uses: CoshkaX/rustparity@v0.7.1
         with:
           args: scan reference.py my_ext --time 60 --rtol 1e-9
 ```

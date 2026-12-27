@@ -21,8 +21,9 @@ python parity_check.py
 
 ## Good first contributions
 
-- Support for another type hint in `generate.py` (e.g. `set[T]`, `datetime`, dataclasses)
-- Comparison support for another framework in `compare.py` (e.g. CuPy, xarray)
+- The issues labeled [good first issue](https://github.com/CoshkaX/rustparity/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+- Support for another type hint in `generate.py`
+- Comparison support for another library in `compare.py` (e.g. SciPy sparse matrices)
 - A new example port in `examples/` (a real function you sped up with Rust)
 
 ## Pull request rules

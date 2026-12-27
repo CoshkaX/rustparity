@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+
+- **False PASS fixed.** Some classes compare element by element: `a == b` returns a new container, which Python counts as true whenever it isn't empty. Two `xarray.Dataset` results with the same variable names passed whatever their values were. Only a real yes or no counts as an answer now; anything else is reported as "not comparable". The same goes for objects inside numpy arrays of dtype `object`.
+- **xarray support.** `DataArray` and `Dataset` are compared by dimensions, coordinates and values, with the usual tolerances and the place of the first difference. Two identical `DataArray` results always failed before.
+- A function that changes a `Dataset` argument in place, unlike the reference, is noticed.
+- Lists, tuples and other containers inside object arrays follow the same rules as outside: `[1]` and `[True]` differ, and float tolerances apply.
+
 ## 0.7.0
 
 - **Deep search.** `check(..., search_time=60)`, `scan`, `check_class` and `--time 60` go on looking for failing inputs after the usual cases until the time is up. Inputs that make the Python code run new lines or branches are kept and changed step by step, with the constants in the code mixed in, so rare branches are reached that random inputs miss. In pytest: `--rustparity-time SECONDS`.
