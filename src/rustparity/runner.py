@@ -24,7 +24,7 @@ from ._hypothesis import draw, is_strategy
 from ._loading import load_callable
 from ._stubs import require_stub
 from ._text import message, show
-from ._invoke import DEFAULT_MAX_ITEMS, Invoker, wants_async
+from ._invoke import DEFAULT_MAX_ITEMS, Invoker, checking, wants_async
 from .remote import is_remote
 from .generate import Case, GenConfig, GenerationError, _param_plan, cases_from_signature, fingerprint, says_nothing
 from .shrink import shrink_case
@@ -132,7 +132,8 @@ def _text_change(e: str, a: str) -> str:
 
 
 def _md(s: str) -> str:
-    return s.replace("`", "'").replace("|", "\\|")
+    """Text for one line of Markdown. The repr of a 3-D array has blank lines, which end a code span."""
+    return re.sub(r"\s*\n\s*", " ", s).replace("`", "'").replace("|", "\\|")
 
 
 def _trim(s: str, limit: int = 80) -> str:
@@ -293,9 +294,10 @@ class Report:
                     same = "the same kind of difference" if m.kind in ("value", "mutation") else "the same result"
                     lines.append(f"  - +{m.similar} more failing {_inputs(m.similar)} with {same}")
                 lines.append("")
-                lines.append("  ```")
+                fence = "`" * max(3, 1 + max(map(len, re.findall("`+", m.detail)), default=0))
+                lines.append("  " + fence)
                 lines += ["  " + ln for ln in m.detail.splitlines()]
-                lines.append("  ```")
+                lines.append("  " + fence)
             lines += ["", "</details>"]
         return "\n".join(lines) + "\n"
 
@@ -778,6 +780,7 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
                             f"include sending the data there")
     elif bench and ok_cases:
         try:
+            invoker.timing = True
             ref_s = _time(ref, ok_cases, bench_repeat, invoker)
             impl_s = _time(impl, ok_cases, bench_repeat, invoker)
         except BaseException as exc:  # noqa: BLE001 - e.g. a function that fails only sometimes
@@ -787,6 +790,8 @@ def _check(ref: Callable, impl: Callable, inputs: Iterable[Any] | None, invoker:
                                 f"({message(exc)}); the function may not be deterministic")
         else:
             report.ref_seconds, report.impl_seconds, report.n_timed = ref_s, impl_s, len(ok_cases)
+        finally:
+            invoker.timing = False
 
     if threads and invoker.run_async:
         report.notes.append("thread check skipped: async functions run on one event loop, not from several threads")
@@ -1017,6 +1022,7 @@ def assert_same(ref: Callable, impl: Callable, *args: Any, tolerance: Tolerance 
     """
     _check_callable(ref, impl)
     rule = ExceptionRule.of(exceptions, exception_map)
-    mismatch, _ = _judge(ref, impl, Case(args, kwargs), tolerance or Tolerance(), rule, check_mutation)
+    with checking:
+        mismatch, _ = _judge(ref, impl, Case(args, kwargs), tolerance or Tolerance(), rule, check_mutation)
     if mismatch is not None:
         raise AssertionError(str(mismatch))

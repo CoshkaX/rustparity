@@ -190,7 +190,7 @@ def _fmt_time(s: float | None) -> str:
     if s is None:
         return "–"
     for unit, scale in (("s", 1.0), ("ms", 1e-3), ("µs", 1e-6)):
-        if s >= scale:
+        if float(f"{s / scale:.3g}") >= 1:  # 999.9 µs is written 1 ms, not 1e+03 µs
             return f"{s / scale:.3g} {unit}"
     return f"{s / 1e-9:.3g} ns"
 
@@ -343,6 +343,7 @@ def _measure(report: ScalingReport, ref: Callable, impl: Callable, sizes: list[i
                            "across timing loops, so timings would be wrong")
             continue
         try:
+            invoker.timing = True
             point.ref_seconds = _per_call(ref, r_args, r_kw, min_time, repeat, invoker)
             point.impl_seconds = _per_call(impl, i_args, i_kw, min_time, repeat, invoker)
         except BaseException as exc:  # noqa: BLE001 - e.g. the function mutates its input and fails on reuse
@@ -351,6 +352,8 @@ def _measure(report: ScalingReport, ref: Callable, impl: Callable, sizes: list[i
             point.ref_seconds = point.impl_seconds = None
             point.error = (f"raised {type(exc).__name__} while timing ({message(exc)}); functions must not mutate "
                            "their inputs, because scale() reuses them across timing loops")
+        finally:
+            invoker.timing = False
 
 
 # ---- SVG chart ----------------------------------------------------------------

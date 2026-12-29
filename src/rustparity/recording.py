@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from ._invoke import checking
 from ._text import message
 from .generate import Case, fingerprint
 
@@ -92,7 +93,7 @@ class _Recorder:
     def save(self, args: tuple, kwargs: dict) -> None:
         """Append one call. Never raises: recording must not break the program."""
         try:
-            if not _recording_enabled():
+            if checking.running or not _recording_enabled():  # replaying calls must not record them again
                 return
             with self.lock:
                 if self.limit is not None and self.written >= self.limit:
@@ -162,7 +163,8 @@ def record(path: str | os.PathLike, *, limit: int | None = 10_000, sample: float
 
     The function itself runs exactly as before; arguments are saved before the call (so calls
     that raise are kept too, and later changes to the arguments don't matter). Calls whose
-    arguments can't be pickled are skipped with one warning.
+    arguments can't be pickled are skipped with one warning. Calls that rustparity itself makes
+    (``check(parse, ...)`` on the decorated function) are not saved.
 
     limit: stop after this many saved calls in this process (None: no limit).
     sample: save this fraction of the calls, chosen at random (``seed`` makes it repeatable).

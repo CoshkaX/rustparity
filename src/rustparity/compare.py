@@ -12,6 +12,7 @@ import dataclasses
 import datetime
 import decimal
 import fractions
+import functools
 import io
 import math
 import numbers
@@ -77,11 +78,29 @@ def _kind(x: Any) -> tuple[str, str]:
     return (t.__module__.split(".")[0], t.__name__)
 
 
+def _is_torch_tensor(x: Any) -> bool:
+    """A tensor, a Parameter or an object of another subclass of torch.Tensor."""
+    return _is_tensor_class(type(x))
+
+
+@functools.lru_cache(maxsize=1024)  # asked for every number in a list of numpy scalars
+def _is_tensor_class(t: type) -> bool:
+    return any(k.__name__ == "Tensor" and str(k.__module__).split(".")[0] == "torch" for k in t.__mro__)
+
+
+def _own_dtype(x: Any) -> Any:
+    """The dtype of a numpy scalar or torch tensor, which normalize() can lose; None for other values."""
+    return x.dtype if (np is not None and isinstance(x, np.generic)) or _is_torch_tensor(x) else None
+
+
 def normalize(x: Any) -> Any:
     """Convert framework objects to numpy / plain Python, without importing frameworks."""
     mod, name = _kind(x)
-    if mod == "torch" and name in ("Tensor", "Parameter"):
+    if _is_torch_tensor(x):
         t = x.detach().cpu()
+        if str(t.layout) != "torch.strided":  # sparse
+            t = t.to_dense()
+        t = t.resolve_conj().resolve_neg()  # views that numpy() refuses
         try:
             return t.numpy()
         except TypeError:  # dtypes numpy has no equivalent for, e.g. bfloat16
@@ -127,16 +146,28 @@ def compare(expected: Any, actual: Any, tol: Tolerance = Tolerance(), path: str 
             _GUARDING -= 1
 
 
+_NO_BOOL = frozenset({int, float, str, bytes, type(None)})
+
+
+def _holds_bool(key: Any) -> bool:
+    """A bool, or a tuple or frozenset with one inside."""
+    if isinstance(key, _KEY_CONTAINERS):
+        return not _NO_BOOL.issuperset(map(type, key)) and any(map(_holds_bool, key))
+    return isinstance(key, _BOOLS)
+
+
 def _strict_keys(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
     """Equal sets, or dicts with equal keys: 1, 1.0 and True are one key to Python, but a bool never
     matches a number, and under strict_types no type matches another."""
     if not tol.equal_nan and any(map(_has_nan, e)):
         return Difference(path, "NaN mismatch", e, a)  # the same NaN object: equal to Python
-    if not tol.strict_types and 0 not in e and 1 not in e:
-        return None  # only these two equal a bool
+    if not tol.strict_types and 0 not in e and 1 not in e and not any(isinstance(k, _KEY_CONTAINERS) for k in e):
+        return None  # only these two equal a bool, on their own or inside a tuple or frozenset
+    if not tol.strict_types and not any(map(_holds_bool, e)) and not any(map(_holds_bool, a)):
+        return None
     others = {k: k for k in a}
     for k in e:
-        if k is not others[k] and (tol.strict_types or isinstance(k, _BOOLS) or isinstance(others[k], _BOOLS)):
+        if k is not others[k] and (tol.strict_types or _holds_bool(k) or _holds_bool(others[k])):
             d = _compare(k, others[k], tol, f"{path}[key {_short(k, 100)}]")
             if d:
                 return d
@@ -144,6 +175,7 @@ def _strict_keys(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None
 
 
 _SEQUENCES = (list, tuple, collections.deque)  # compared item by item
+_KEY_CONTAINERS = (tuple, frozenset)  # hashable, so they can hold a bool inside a set element or dict key
 
 _GUARDING = 0  # > 0 while some thread compares with the container cycle check on
 _GUARD_LOCK = threading.Lock()
@@ -216,6 +248,11 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
                 if isinstance(exc, RecursionError):
                     raise
                 return Difference(path, f"not comparable ({type(exc).__name__}: {message(exc)})", expected, actual)
+        if tol.strict_types:
+            e_dtype, a_dtype = _own_dtype(expected), _own_dtype(actual)
+            if e_dtype is not None and a_dtype is not None and type(e_dtype).__module__ == type(a_dtype).__module__ \
+                    and e_dtype != a_dtype:
+                return Difference(path, f"dtype {e_dtype} vs {a_dtype}", expected, actual)
         e, a = _unwrap(normalize(expected)), _unwrap(normalize(actual))
         if type(e) is type(a) and type(e).__name__ in ("NAType", "NaTType"):  # pandas' missing values
             return None if tol.equal_nan else Difference(path, "missing value (equal_nan=False)", e, a)
@@ -264,6 +301,8 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
             active.discard(pair)
 
     if isinstance(e, dict) and isinstance(a, dict):
+        if tol.strict_types and type(e) is not type(a):
+            return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
         if set(e) != set(a):
             if tol.equal_nan:
                 d = _compare_nan_keyed(e, a, tol, path)
@@ -300,7 +339,7 @@ def _compare(expected: Any, actual: Any, tol: Tolerance, path: str = "$", _held:
             # NaN, ...) are paired up with the normal rules; the match must be one-to-one.
             e_only, a_only = [x for x in e if x not in a], [x for x in a if x not in e]
             if len(e_only) == len(a_only) and _sets_match(e_only, a_only, tol):
-                return None
+                return _strict_keys({x for x in e if x in a}, a, tol, path)  # the others: 1 is "in" {True}
         return Difference(path, "set mismatch", e, a)
 
     if _fieldwise_dataclass(e) and _fieldwise_dataclass(a):
@@ -802,7 +841,7 @@ def _compare_numbers(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | 
                 return Difference(path, f"complex mismatch ({part} part: {d.reason})", e, a)
         return None
     try:
-        fe, fa = float(e), float(a)
+        fe, fa = (math.nan if _is_nan(x) else float(x) for x in (e, a))  # float(Decimal("sNaN")) raises
     except OverflowError:  # e.g. an exact Python int beyond the float range vs a float
         return Difference(path, "number too large to compare as float", e, a)
     if math.isnan(fe) or math.isnan(fa):
@@ -824,12 +863,32 @@ def _compare_arrays(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | N
         return _compare_arrays_quietly(e, a, tol, path)
 
 
+def _to_array(x: Any) -> Any:
+    """A list or another value as an array. numpy gives all elements one type: [1, "a"] becomes
+    ["1", "a"], True among numbers 1.0, and text loses NULs at its end. Such values are kept as they are."""
+    if isinstance(x, np.ndarray):
+        return x
+    arr = np.asarray(x)
+    if arr.dtype.kind not in "iufcSU":
+        return arr
+    raw = np.asarray(x, dtype=object)
+    if raw.shape != arr.shape:
+        return arr
+    kinds = set(map(type, raw.flat))
+    if arr.dtype.kind in "SU":
+        nul = "\0" if arr.dtype.kind == "U" else b"\0"
+        lossy = len(kinds) > 1 or not kinds <= {str, bytes} or any(v.endswith(nul) for v in raw.flat)
+    else:
+        lossy = any(issubclass(t, _BOOLS) for t in kinds)
+    return raw if lossy else arr
+
+
 def _compare_arrays_quietly(e: Any, a: Any, tol: Tolerance, path: str) -> Difference | None:
     if not (isinstance(e, np.ndarray) and isinstance(a, np.ndarray)):
         if tol.strict_types:
             return Difference(path, f"type {type(e).__name__} vs {type(a).__name__}", e, a)
         try:
-            e, a = np.asarray(e), np.asarray(a)
+            e, a = _to_array(e), _to_array(a)
         except Exception as exc:  # noqa: BLE001
             return Difference(path, f"cannot convert to array ({message(exc)})", e, a)
     if e.shape != a.shape:

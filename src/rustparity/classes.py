@@ -248,8 +248,12 @@ def check_class(
         passing = _run_all(runner, supply, report, max_reported, shrink, search)
         if search:
             search.report(report)
+        if runner.unseen:
+            report.notes.append(f"the {ref_cls.__name__} objects returned by {', '.join(runner.unseen)} have no public "
+                                "attributes in common, so what they hold was not compared")
         if bench and passing:
             try:
+                invoker.timing = True
                 report.ref_seconds = _time(ref_cls, passing, bench_repeat, invoker)
                 report.impl_seconds = _time(impl_cls, passing, bench_repeat, invoker)
                 report.n_timed = len(passing)
@@ -322,6 +326,7 @@ class _Runner:
                  compare_state: bool, invoker: Invoker):
         self.ref_cls, self.impl_cls, self.tol = ref_cls, impl_cls, tol
         self.exceptions, self.mutation, self.compare_state, self.invoker = exceptions, mutation, compare_state, invoker
+        self.unseen: dict[str, None] = {}  # methods that returned objects with nothing to compare
 
     def _call(self, fn: Callable, case: Case, obj: Any = None, construct: bool = False) -> tuple[bool, Any, tuple, dict]:
         args, kwargs = _copy_inputs(case)
@@ -383,6 +388,8 @@ class _Runner:
                     # new objects of the two classes (copy(), alternative constructors): the class
                     # names may differ, so compare them by their shared attributes
                     d = self._fields(a, b)
+                    if not set(_state_names(a)) & set(_state_names(b)):
+                        self.unseen[step.name] = None
                     pair_diff.append(d)
                     return d is None
                 return False

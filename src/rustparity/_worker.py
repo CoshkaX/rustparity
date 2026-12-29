@@ -7,9 +7,14 @@ run on old Pythons too (3.8+), since an older release is often installed next to
 Messages are pickles with an 8-byte length in front, read from stdin and written to stdout.
 """
 
+import array
+import ast
 import asyncio
+import collections
+import copy
 import enum
 import importlib
+import importlib.machinery
 import importlib.util
 import inspect
 import io
@@ -19,6 +24,7 @@ import pickle
 import struct
 import sys
 import traceback
+import types
 
 PROTOCOL = 4  # readable by every Python 3 that rustparity supports
 _STREAMS = {}  # set by main(); rustparity also imports this file to describe local objects
@@ -35,7 +41,11 @@ def _receive():
     if len(head) < 8:
         return None
     (size,) = struct.unpack(">Q", head)
-    return pickle.loads(_STREAMS["in"].read(size))
+    data = _STREAMS["in"].read(size)
+    try:
+        return pickle.loads(data)
+    except Exception as exc:  # noqa: BLE001 - an argument of a class that does not exist here
+        return ("unreadable", "%s: %s" % (type(exc).__name__, exc))
 
 
 # ---- loading ---------------------------------------------------------------------------------
@@ -52,6 +62,100 @@ def _split_spec(spec):
 _FROM_FILES = {}  # module name -> the file this process loaded it from
 
 
+_FOLDERS = set()  # folders that files were loaded from
+
+
+def _find(folder, name):
+    """The module or package that ``import name`` finds in a folder, or None."""
+    package = os.path.join(folder, name)
+    if os.path.isdir(package) and any(f.endswith(".py") for f in os.listdir(package)):
+        return package
+    for suffix in importlib.machinery.all_suffixes():
+        if os.path.isfile(package + suffix):
+            return package + suffix
+    return None
+
+
+def _imports(path):
+    """Top-level names of the modules that a Python file, or a package, imports anywhere in it."""
+    if os.path.isdir(path):
+        return {n for root, _, files in os.walk(path) for f in files if f.endswith(".py")
+                for n in _imports(os.path.join(root, f))}
+    if not path.endswith(".py"):
+        return set()
+    try:
+        with open(path, "rb") as fh:
+            tree = ast.parse(fh.read())
+    except (OSError, SyntaxError, ValueError):
+        return set()  # importing it gives the better error
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            names.add(node.module)
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+            called = getattr(node.func, "attr", getattr(node.func, "id", None))
+            if called in ("import_module", "__import__") and isinstance(node.args[0].value, str):
+                names.add(node.args[0].value)
+    return {n.split(".")[0] for n in names}
+
+
+def _content(path):
+    """The files of a module or package, to tell whether two are the same."""
+    paths = [path]
+    if os.path.isdir(path):
+        paths = [os.path.join(root, f) for root, _, files in os.walk(path) for f in files if not f.endswith(".pyc")]
+    out = {}
+    for p in paths:
+        with open(p, "rb") as fh:
+            out[os.path.relpath(p, os.path.dirname(path))] = fh.read()
+    return out
+
+
+def _is_installed(name, folders):
+    """Whether ``import name`` finds a module outside these folders, which goes first."""
+    try:
+        spec = importlib.util.find_spec(name)
+    except (ImportError, ValueError):
+        return False
+    if spec is None:
+        return False
+    where = spec.origin if spec.has_location else next(iter(spec.submodule_search_locations or ()), None)
+    return where is None or not any(os.path.realpath(where).startswith(os.path.join(f, "")) for f in folders)
+
+
+def check_siblings(path):
+    """Refuse old/mod.py and new/mod.py in one process when they import a helper that both folders have:
+    Python loads one module per name, so both files would use the same one and a change be missed."""
+    path = os.path.realpath(path)
+    folder = os.path.dirname(path)
+    others = {f: "Add --impl-python python to load them in separate processes" for f in _FOLDERS - {folder}}
+    try:
+        cwd = os.path.realpath(os.getcwd())
+    except OSError:  # it was deleted
+        cwd = None
+    if cwd and cwd in map(os.path.realpath, sys.path) and not (folder + os.sep).startswith(os.path.join(cwd, "")):
+        # `import helper` looks there first. (A file below it uses the modules of the project, as always.)
+        others[cwd] = "Run this from another folder, with --impl-python python to load them in separate processes"
+    todo, seen = [path] if others else [], set()
+    while todo:
+        for name in _imports(todo.pop()) - seen:
+            seen.add(name)
+            own = _find(folder, name)
+            if own is None:
+                continue
+            todo.append(own)
+            for other, advice in others.items():
+                theirs = _find(other, name)
+                if theirs and _content(own) != _content(theirs) and not _is_installed(name, [folder, *others]):
+                    raise ImportError(
+                        "%s and %s both have their own %s, and Python can only load one of them. %s (in Python: "
+                        "rustparity.in_python), or rename one of them"
+                        % (other, folder, os.path.basename(own), advice))
+    _FOLDERS.add(folder)
+
+
 def _load_module(target):
     if target.endswith(".py"):
         path = os.path.abspath(target)
@@ -65,6 +169,7 @@ def _load_module(target):
                 raise ImportError("%s: a module named %r is already imported (for example from the "
                                   "standard library); rename the file" % (os.path.basename(path), name))
         folder = os.path.dirname(path)
+        check_siblings(path)
         if folder not in sys.path:
             sys.path.append(folder)
         spec = importlib.util.spec_from_file_location(name, path)
@@ -260,6 +365,115 @@ def _exception(exc):
     return _dumps(exc), described
 
 
+_PLAIN = frozenset({int, float, str, bytes, bool, complex, type(None)})
+_DICTS = (dict, collections.OrderedDict, collections.defaultdict, collections.Counter)
+
+
+def _freeze(x, memo):
+    """A copy of the containers in a value, which the code that made it may change later. What they
+    hold stays the same object: a sentinel such as MISSING = object() must not become another one."""
+    t = type(x)
+    if t in _PLAIN:
+        return x
+    if id(x) in memo:
+        return memo[id(x)][0]
+    if t in (list, collections.deque) or t in _DICTS:
+        new = copy.copy(x)
+        memo[id(x)] = new, x  # x too: its id must not be used again meanwhile
+        if t in _DICTS:
+            for key, value in x.items():
+                dict.__setitem__(new, key, _freeze(value, memo))
+        else:
+            for k, value in enumerate(x):
+                new[k] = _freeze(value, memo)
+        return new
+    if t is tuple or (isinstance(x, tuple) and hasattr(t, "_make")):
+        items = [_freeze(value, memo) for value in x]
+        if all(a is b for a, b in zip(items, x)):
+            return x
+        return tuple(items) if t is tuple else t._make(items)
+    if t in (set, bytearray, array.array):
+        return copy.copy(x)
+    module = getattr(t, "__module__", None)
+    if module == "numpy" and t.__name__ == "ndarray":
+        new = x.copy("C")
+        if x.dtype.kind == "O" and x.ndim:
+            flat = new.reshape(-1)  # a view: the copy is contiguous
+            for k, value in enumerate(x.flat):
+                flat[k] = _freeze(value, memo)
+        return new
+    if module == "torch" and t.__name__ == "Tensor":
+        return x.detach().clone()
+    return x
+
+
+def _attributes(x):
+    """The attributes of an object of a class written in Python, None for anything else."""
+    t = type(x)
+    if isinstance(x, (type, types.ModuleType, types.FunctionType, enum.Enum, BaseException)):
+        return None
+    slots = [n for k in t.__mro__ for n, v in vars(k).items()
+             if isinstance(v, types.MemberDescriptorType) and "__slots__" in vars(k)]
+    if not slots and not isinstance(getattr(x, "__dict__", None), dict):
+        return None
+    out = {n: getattr(x, n) for n in slots if hasattr(x, n)}
+    out.update(getattr(x, "__dict__", None) or {})
+    return out
+
+
+def _unchanged(a, b):
+    """Whether two snapshots of one thing are the same, without calling any __eq__ of its contents."""
+    if a is b:
+        return True
+    if type(a) is not type(b):
+        return False
+    if type(a) in _DICTS:
+        return len(a) == len(b) and all(k is q and _unchanged(v, w) for (k, v), (q, w) in zip(a.items(), b.items()))
+    if isinstance(a, (list, tuple, collections.deque)):
+        return len(a) == len(b) and all(map(_unchanged, a, b))
+    if type(a) is set:
+        return a == b
+    try:
+        return pickle.dumps(a) == pickle.dumps(b)  # arrays
+    except Exception:  # noqa: BLE001
+        return False
+
+
+class Items(list):
+    """The items of an iterator, each as it was when it was yielded. A generator may yield one list or
+    object again and again and change it in between; else every item would look like the last one."""
+
+    def __init__(self):
+        super().__init__()
+        self._seen = []  # (index, attributes) of objects
+
+    def add(self, item):
+        try:
+            kept = _freeze(item, {})
+            if kept is item and type(item) not in _PLAIN and type(item) is not tuple:
+                state = _attributes(item)
+                if state:
+                    self._seen.append((len(self), _freeze(state, {})))
+        except Exception:  # noqa: BLE001 - something odd that can't be copied
+            kept = item
+        self.append(kept)
+
+    def restore(self):
+        """Objects are copied only if they really changed after they were yielded."""
+        for k, state in self._seen:
+            try:
+                if _unchanged(state, _freeze(_attributes(self[k]), {})):
+                    continue
+                new = object.__new__(type(self[k]))
+                for name, value in state.items():
+                    object.__setattr__(new, name, value)
+            except Exception:  # noqa: BLE001 - its class doesn't allow it
+                continue
+            self[k] = new
+        self._seen = []
+        return list(self)
+
+
 def _finish(result, max_items):
     """Await coroutines and run iterators to a list here, where they belong."""
     if inspect.isawaitable(result):
@@ -268,17 +482,20 @@ def _finish(result, max_items):
         result = asyncio.run(wait())
     if inspect.isasyncgen(result):
         async def collect():
-            items = []
+            items = Items()
             async for item in result:
-                items.append(item)
+                items.add(item)
                 if len(items) > max_items:
                     break
-            return items
+            return items.restore()
         items = asyncio.run(collect())
         return ("iter", items[:max_items], len(items) > max_items)
     if (hasattr(result, "__next__") and hasattr(result, "__iter__")
             and not isinstance(result, (str, bytes, bytearray, io.IOBase))):
-        items = list(itertools.islice(result, max_items + 1))
+        items = Items()
+        for item in itertools.islice(result, max_items + 1):
+            items.add(item)
+        items = items.restore()
         return ("iter", items[:max_items], len(items) > max_items)
     return ("value", result, False)
 
@@ -329,6 +546,9 @@ def main():
         if message is None or message[0] == "close":
             return
         op = message[0]
+        if op == "unreadable":
+            _send(message)
+            continue
         try:
             if op == "hello":
                 _send(("ok", {"python": sys.version.split()[0], "executable": sys.executable}))

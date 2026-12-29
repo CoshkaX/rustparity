@@ -108,6 +108,9 @@ class _Worker:
             raise ProcessCrashed(self._crash_text()) from None
         if reply[0] == "ok":
             return reply[1]
+        if reply[0] == "unreadable":
+            raise UsageError(f"{self.python} cannot load the arguments: {reply[1]}. Their classes must be "
+                             f"importable there too (not defined in the script you run)")
         raise RemoteError(f"in {self.python}: {reply[1]}")
 
     def _crash_text(self) -> str:

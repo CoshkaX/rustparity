@@ -138,7 +138,7 @@ def candidates(v: Any) -> Iterator[Any]:
             yield type(v)(c)
     elif isinstance(v, dict):
         for k in list(v):
-            yield _dict_like(v, {kk: vv for kk, vv in v.items() if kk != k})
+            yield _dict_like(v, {kk: vv for kk, vv in v.items() if kk is not k})
         for k, val in v.items():
             for c in candidates(val):
                 yield _dict_like(v, {**v, k: c})

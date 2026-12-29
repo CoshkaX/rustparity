@@ -16,6 +16,7 @@ REF / IMPL are ``module:function`` or ``path/to/file.py:function``; modules are
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
 import traceback
@@ -197,7 +198,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if command == "init":
             return _init(args)
-        report, ok = _run(command, args)
+        # what the tested code prints must not end up inside a JSON or Markdown report
+        with contextlib.redirect_stdout(sys.stderr) if args.format != "text" else contextlib.nullcontext():
+            report, ok = _run(command, args)
+    except SystemExit as exc:  # its exit code (0!) would pass for "everything matches"
+        print(f"error: the code under test called sys.exit({exc.code!r}), so the comparison did not finish",
+              file=sys.stderr)
+        return 2
     except (ImportError, FileNotFoundError, AttributeError, ValueError, TypeError, RemoteError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -218,8 +225,13 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:  # inside GitHub Actions: add a table to the job summary page
-        with open(summary, "a", encoding="utf-8", errors="backslashreplace") as fh:
-            fh.write(report.to_markdown() + "\n")
+        try:
+            with open(summary, "a", encoding="utf-8", errors="backslashreplace") as fh:
+                fh.write(report.to_markdown() + "\n")
+        except OSError as exc:  # not a parity failure
+            print(f"warning: cannot write the job summary to {summary}: {exc}", file=sys.stderr)
+    if getattr(args, "failed", False):
+        return 2
     return 0 if ok else 1
 
 
@@ -286,7 +298,12 @@ def _run(command: str, args: argparse.Namespace) -> tuple[Any, bool]:
         report = scale(load_callable(args.ref), load_callable(args.impl), sizes, seed=args.seed,
                        min_time=args.min_time, stub=args.stub, **tol)
         if args.svg:
-            report.save_svg(args.svg)
+            try:
+                Path(args.svg).parent.mkdir(parents=True, exist_ok=True)
+                report.save_svg(args.svg)
+            except OSError as exc:  # the measurements took a while: still show them
+                print(f"error: cannot write the chart to {args.svg}: {exc}", file=sys.stderr)
+                args.failed = True
         return report, report.ok
 
     if command == "class":

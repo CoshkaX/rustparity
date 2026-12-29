@@ -117,12 +117,24 @@ class GenerationError(TypeError):
 def fingerprint(value: Any) -> Any:
     """Something hashable that two inputs share only when they are the same input. Their repr()
     does not do: arrays, tensors and data frames round their numbers in it and leave out the middle."""
+    try:
+        return _fingerprint(value)
+    except RecursionError:  # a list that holds itself
+        return show(value)
+
+
+def _fingerprint(value: Any) -> Any:
     if isinstance(value, Case):
-        return ("Case", fingerprint(value.args), fingerprint(value.kwargs))
-    if type(value) in (list, tuple):
-        return (type(value).__name__, tuple(fingerprint(v) for v in value))
-    if type(value) is dict:
-        return ("dict", tuple((fingerprint(k), fingerprint(v)) for k, v in value.items()))
+        return ("Case", _fingerprint(value.args), _fingerprint(value.kwargs))
+    name = type(value).__name__
+    if type(value) in (list, tuple, collections.deque) or isinstance(value, tuple) and hasattr(value, "_fields"):
+        return (name, getattr(value, "maxlen", None), tuple(_fingerprint(v) for v in value))
+    if type(value) in (set, frozenset):
+        return (name, len(value), frozenset(_fingerprint(v) for v in value))  # two NaNs look the same
+    if type(value) in (dict, collections.defaultdict):
+        return (name, tuple((_fingerprint(k), _fingerprint(v)) for k, v in value.items()))
+    if is_dataclass(value) and not isinstance(value, type) and not hasattr(value, "__dict__"):  # slots=True
+        return (name, tuple((f.name, _fingerprint(getattr(value, f.name, None))) for f in fields(value)))
     module = type(value).__module__.split(".")[0]
     if module in ("numpy", "pandas", "polars", "torch", "jax", "jaxlib", "cupy") or hasattr(value, "__dict__"):
         try:
@@ -355,6 +367,9 @@ class Generator:
 
     def _np_scalar(self, scalar: type) -> Any:
         """A numpy scalar such as ``np.float32(1.5)``, within the range of its type."""
+        scalar = _concrete_scalar(scalar)
+        if issubclass(scalar, np.timedelta64):  # numpy counts it among the integers
+            raise GenerationError("no generator for numpy scalar type timedelta64; pass explicit inputs")
         if issubclass(scalar, np.bool_):
             return scalar(self.rng.random() < 0.5)
         if issubclass(scalar, np.integer):
@@ -532,7 +547,7 @@ class Generator:
     def _flat_array(self, dtype: Any, n: int) -> Any:
         seed = self.rng.randrange(2**32)
         g = np.random.default_rng(seed)
-        if np.issubdtype(dtype, np.integer):
+        if np.issubdtype(dtype, np.integer) and not np.issubdtype(dtype, np.timedelta64):
             info = np.iinfo(dtype)
             lo, hi = max(info.min, self.cfg.int_range[0]), min(info.max, self.cfg.int_range[1])
             if lo > hi:
@@ -540,7 +555,7 @@ class Generator:
             return g.integers(lo, hi, size=n, endpoint=True, dtype=dtype)
         if np.issubdtype(dtype, np.bool_):
             return g.random(n) < 0.5
-        if not np.issubdtype(dtype, np.number):
+        if not np.issubdtype(dtype, np.number) or np.issubdtype(dtype, np.timedelta64):
             raise GenerationError(f"no generator for arrays of {np.dtype(dtype)}; pass explicit inputs")
         lo, hi = self.cfg.float_range
         biggest = float(np.finfo(dtype).max)  # e.g. 65504 for float16: stay finite
@@ -684,11 +699,18 @@ def _find_dims(args: tuple) -> tuple | None:
     return None
 
 
+def _concrete_scalar(scalar: Any) -> Any:
+    """``npt.NDArray[np.floating]`` names a family of types: the usual member of it."""
+    return {np.generic: np.float64, np.number: np.float64, np.inexact: np.float64, np.floating: np.float64,
+            np.integer: np.int64, np.signedinteger: np.int64, np.unsignedinteger: np.uint64,
+            np.complexfloating: np.complex128}.get(scalar, scalar)
+
+
 def _find_np_scalar(args: tuple) -> Any:
     """Find the numpy scalar type inside e.g. (Shape, np.dtype[np.int32]); default float64."""
     for a in args:
         if isinstance(a, type) and issubclass(a, np.generic):
-            return a
+            return _concrete_scalar(a)
         found = _find_np_scalar(typing.get_args(a))
         if found is not np.float64 or np.float64 in typing.get_args(a):
             return found

@@ -22,8 +22,26 @@ from typing import Any, Callable
 
 from ._errors import UsageError
 from ._text import show
+from ._worker import Items
 
 DEFAULT_MAX_ITEMS = 100_000
+
+class _Checks:
+    """How many checks are running. Their calls are not real ones, so ``record`` leaves them out."""
+
+    running = 0
+    lock = threading.Lock()
+
+    def __enter__(self) -> None:
+        with self.lock:
+            _Checks.running += 1
+
+    def __exit__(self, *exc: Any) -> None:
+        with self.lock:
+            _Checks.running -= 1
+
+
+checking = _Checks()
 
 
 @dataclass
@@ -55,6 +73,7 @@ class Invoker:
             raise ValueError("max_items must be at least 1")
         self.run_async = run_async
         self.max_items = max_items
+        self.timing = False  # the items are not looked at, so don't spend time on copying them
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -84,7 +103,17 @@ class Invoker:
             raise UsageError("rustparity was called from inside a function it is running on its own event "
                                "loop (e.g. assert_same inside an async function under assert_same); waiting "
                                "for itself would never finish. Use check(), which runs its own loop.")
-        return asyncio.run_coroutine_threadsafe(coro, loop).result()
+
+        async def guarded() -> tuple[bool, Any]:
+            try:
+                return True, await coro
+            except (SystemExit, KeyboardInterrupt) as exc:
+                return False, exc  # raised inside the loop they would end it, and result() never return
+
+        ok, value = asyncio.run_coroutine_threadsafe(guarded(), loop).result()
+        if not ok:
+            raise value
+        return value
 
     def close(self) -> None:
         with self._lock:
@@ -109,9 +138,11 @@ class Invoker:
                 loop.close()
 
     def __enter__(self) -> Invoker:
+        checking.__enter__()
         return self
 
     def __exit__(self, *exc: Any) -> None:
+        checking.__exit__()
         self.close()
 
     # -- calling -----------------------------------------------------------------------------------
@@ -146,17 +177,26 @@ class Invoker:
         if inspect.isawaitable(value):
             value = await value
         if isinstance(value, collections.abc.AsyncIterator):
-            items: list = []
+            items = Items()
+            truncated = False
             async for item in value:
                 if len(items) == self.max_items:
-                    return Iterated(items, True, type(value).__name__)
-                items.append(item)
-            return Iterated(items, False, type(value).__name__)
+                    truncated = True
+                    break
+                items.append(item) if self.timing else items.add(item)
+            return Iterated(items.restore(), truncated, type(value).__name__)
         return self._finish(value)
 
     def _finish(self, value: Any) -> Any:
         if _is_plain_iterator(value):
-            items = list(itertools.islice(value, self.max_items + 1))
+            some = itertools.islice(value, self.max_items + 1)
+            if self.timing:
+                items = list(some)
+            else:
+                kept = Items()
+                for item in some:
+                    kept.add(item)
+                items = kept.restore()
             truncated = len(items) > self.max_items
             return Iterated(items[: self.max_items], truncated, type(value).__name__)
         return value

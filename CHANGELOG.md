@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+Some results may change: `strict_types=True` now tells `dict` from `OrderedDict` and the like, numpy scalars of different dtypes, and `bfloat16` from `float32` tensors.
+
+- **False PASS fixed: `sys.exit()`.** When the code under test called `sys.exit()` or `sys.exit(0)`, also while being imported, the command line ended with exit code 0 and no report, so a CI gate passed. It is exit code 2 with an error now. In an `async def` function it made the run wait forever.
+- **False PASS fixed: generators that reuse a buffer.** A generator that yields one list (or dict, set, array, or an object of a Python class) again and again and changes it in between was compared by the last state only: different items matched, and a port that yields a new list each time differed. Every item is now kept as it was when it was yielded, also with `in_python`. Not for objects of extension modules, or of your own subclasses of `list` and the like: those can't be copied safely.
+- **False PASS fixed: arrays against lists.** `np.array(["1", "a"])` matched `[1, "a"]`, `[1.0]` matched `[True]` and `["a"]` matched `["a\0"]`, because numpy gives all elements of a list one type. A masked array differs from a list, as it already did from an array.
+- **False PASS fixed: two files with their own helpers.** When `old/mod.py` and `new/mod.py` both import the `helper.py` next to them, the second one got the first one's helper, so a change in it was missed. That is an error now, which says how to keep them apart: `--impl-python python` loads the second file in a process of its own. Helpers with the same content are fine.
+- `True` and `1` are told apart inside tuples and frozensets that are set elements or dict keys (`{(1, 2)}` vs `{(True, 2)}`), and in sets that also differ by rounding.
+- `npt.NDArray[np.floating]`, `np.integer` and the other abstract numpy types are generated as their usual member; they raised a `ValueError` that ended a whole `scan`.
+- torch: conjugated, negated and sparse tensors, and objects of subclasses of `torch.Tensor`, are compared; they were reported as failures.
+- Replaying a recording with the decorated function (`check(parse, ..., inputs=load_calls(...))`) added its own calls to the recording.
+- `load_calls(unique=True)` and the report took inputs for repeated when they differed only in an array inside a `deque`, `NamedTuple`, `defaultdict` or dataclass with slots.
+- `in_python`: arguments whose class the other Python can't load are an error that says so, instead of a `ProcessCrashed` failure.
+- `check_class` warns when a method returns objects without public attributes in common, whose contents it can't compare.
+- `np.timedelta64` hints are skipped with a reason; they ended a whole `scan` too.
+- `--format json` and `markdown`: what the tested Python code prints goes to stderr, not into the report. `scale --svg` creates the folder it writes to, and shows the timings even when the chart can't be written. An unwritable `GITHUB_STEP_SUMMARY` is a warning; it gave exit code 1, which means "differs".
+- `api_diff` listed names that both modules only import as "only in impl".
+- A failing input that contains itself, and a signaling NaN against a float, no longer raise an error.
+- Markdown reports: inputs of several lines (3-D arrays) and messages with backticks no longer break the layout. Times are written `1 µs` instead of `1e+03 ns`.
+
 ## 0.7.1
 
 - **False PASS fixed.** Some classes compare element by element: `a == b` returns a new container, which Python counts as true whenever it isn't empty. Two `xarray.Dataset` results with the same variable names passed whatever their values were. Only a real yes or no counts as an answer now; anything else is reported as "not comparable". The same goes for objects inside numpy arrays of dtype `object`.

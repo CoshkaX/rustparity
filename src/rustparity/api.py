@@ -306,9 +306,13 @@ def api_diff(ref: Any, impl: Any, *, stub: Any = None) -> ApiReport:
             # like scan: only what a Python reference module defines, not what it imports
             # (typing.Any, math.exp...). Not for extension modules: PyO3 gives the classes of a
             # submodule such as cramjam.snappy another __module__ than the submodule's name.
+            all_names = set(r.get("members") or {})
             r = dict(r, members={k: v for k, v in (r.get("members") or {}).items()
                                  if v.get("module") is None
                                  or defined_in(v.get("module"), str(r.get("module")))})
+            # what ref only imports is not compared, so it is not "only in impl" either
+            left_out = all_names - set(r["members"])
+            i = dict(i, members={k: v for k, v in (i.get("members") or {}).items() if k not in left_out})
         if str(i.get("file") or "").endswith(".py") and not i.get("exports"):
             # and what the port imports from the standard library (typing.Optional) is not an extra
             own = str(i.get("module")).split(".")[0]
