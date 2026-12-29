@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.2
 
 Some results may change: `strict_types=True` now tells `dict` from `OrderedDict` and the like, numpy scalars of different dtypes, and `bfloat16` from `float32` tensors.
 

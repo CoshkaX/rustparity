@@ -1,4 +1,4 @@
-"""Regression tests for the bugs fixed after 0.7.1."""
+"""Regression tests for the bugs fixed in 0.7.2."""
 
 import asyncio
 import collections

@@ -148,6 +148,7 @@ It watches which lines and branches of the Python code run. An input that reache
 - With `inputs=` (or `--replay`), the search starts from your inputs. Values that come from a Hypothesis strategy are always drawn from it, never changed.
 - It ends early when the report is full (`max_reported` failures of different kinds) or no new inputs are left. A single call is never interrupted, so a slow function can take longer.
 - If compiled code brings the whole process down (a segfault, an abort), run it in a process of its own: `--impl-python python` reports the crash together with its input.
+- To compare two versions of a file that each have their own `helper.py` (`old/mod.py` and `new/mod.py`), add `--impl-python python` too. Python loads only one `helper` per process, so without it this is an error.
 - The usual cases stay the same for a `seed`. How far the search gets depends on the speed of the machine, so keep the input it reports, for example as a test with `inputs=[...]`.
 
 ## Shrinking
@@ -417,7 +418,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install .   # builds and installs your extension
-      - uses: CoshkaX/rustparity@v0.7.1
+      - uses: CoshkaX/rustparity@v0.7.2
         with:
           args: scan reference.py my_ext --time 60 --rtol 1e-9
 ```
