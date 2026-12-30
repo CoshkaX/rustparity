@@ -17,6 +17,7 @@ import rustparity as rp
 from rustparity import Case, Tolerance, check, check_class, load_calls, record, scan
 from rustparity.compare import compare
 from rustparity.generate import Generator, fingerprint
+from rustparity.remote import ProcessCrashed
 from rustparity.scaling import _fmt_time
 
 STRICT = Tolerance(strict_types=True)
@@ -368,8 +369,9 @@ def _set_nested(b, x):
     (collections.Counter, _set_item), (_Box, lambda b, x: setattr(b, "v", x)), (_Box, _set_nested),
     (_Slots, _set_nested), (lambda: _Rows(1, []), lambda b, x: b.rows.append(x)),
     (lambda: [{"a": [0]}], lambda b, x: b[0]["a"].append(x)),
-    (lambda: np.array([[0], None], dtype=object), lambda b, x: b[0].append(x))],
-    ids=["OrderedDict", "defaultdict", "Counter", "object", "nested", "slots", "namedtuple", "containers", "object array"])
+    (lambda: np.array([[0], None], dtype=object), lambda b, x: b[0].append(x)),
+    (lambda: np.array({"a": 0}, dtype=object), lambda b, x: b.item().update(a=x))],
+    ids=["OrderedDict", "defaultdict", "Counter", "object", "nested", "slots", "namedtuple", "containers", "object array", "0-d array"])
 def test_anything_a_generator_reuses(make, change):
     def gen(sign):
         def f():
@@ -408,3 +410,12 @@ def test_yielded_objects_stay_themselves():
         items.add(item)
     kept = items.restore()
     assert kept[0][1] is missing and kept[3] is box and kept[4][0] is kept[4]
+
+
+def test_process_that_crashes_while_loading_is_replaced(tmp_path):
+    (tmp_path / "dies_072.py").write_text("import os\nos._exit(3)\n")
+    (tmp_path / "fine_072.py").write_text("def f(x): return x\n")
+    fine = rp.in_python(sys.executable, "fine_072:f", cwd=tmp_path)
+    with pytest.raises(ProcessCrashed):
+        rp.in_python(sys.executable, "dies_072:f", cwd=tmp_path)
+    assert fine(1) == 1  # ProcessCrashed before

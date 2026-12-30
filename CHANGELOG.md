@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **False PASS fixed:** a generator that yields one 0-d object array (`np.array({...}, dtype=object)`) again and again was still compared by its last state only.
+- `in_python`: a process that crashes while loading a module is replaced at once. The next call to another function in it failed.
+
 ## 0.7.2
 
 Some results may change: `strict_types=True` now tells `dict` from `OrderedDict` and the like, numpy scalars of different dtypes, and `bfloat16` from `float32` tensors.

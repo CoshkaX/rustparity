@@ -58,7 +58,7 @@ class _Worker:
 
     def __init__(self, python: str, cwd: str | None):
         self.python, self.cwd = python, cwd
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()  # load() calls request()
         self.proc: subprocess.Popen | None = None
         self.loaded: dict[str, tuple[int, dict]] = {}  # spec -> (id, description), for restarts
         self.info: dict = {}
@@ -135,7 +135,7 @@ class _Worker:
     def load(self, spec: str) -> tuple[int, dict]:
         with self.lock:
             if spec not in self.loaded:
-                self.loaded[spec] = tuple(self._request(("load", spec)))  # type: ignore[assignment]
+                self.loaded[spec] = tuple(self.request(("load", spec)))  # type: ignore[assignment]
             return self.loaded[spec]
 
     def close(self) -> None:

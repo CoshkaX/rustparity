@@ -397,7 +397,7 @@ def _freeze(x, memo):
     module = getattr(t, "__module__", None)
     if module == "numpy" and t.__name__ == "ndarray":
         new = x.copy("C")
-        if x.dtype.kind == "O" and x.ndim:
+        if x.dtype.kind == "O":
             flat = new.reshape(-1)  # a view: the copy is contiguous
             for k, value in enumerate(x.flat):
                 flat[k] = _freeze(value, memo)
