@@ -52,7 +52,7 @@ def _common(p: argparse.ArgumentParser, *, cases: bool = True) -> None:
 
 def _exception_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-reported", type=int, default=5, metavar="N",
-                   help="list at most N different failures (default 5)")
+                   help="list at most N different failures (default 5, for class 10)")
     p.add_argument("--exceptions", choices=["type", "any", "message"], default="type")
     p.add_argument("--exception-map", action="append", metavar="IMPL=REF", default=[],
                    help="IMPL's exception class IMPL stands for REF's class REF, e.g. "
@@ -136,6 +136,7 @@ def _parser(command: str) -> argparse.ArgumentParser:
         p.add_argument("--exclude", help="comma-separated methods not to call")
         p.add_argument("--no-state", action="store_true", help="do not compare the objects' public attributes")
         _exception_opts(p)
+        p.set_defaults(max_reported=10)  # as in check_class
         p.add_argument("--no-special-floats", action="store_true", help="do not generate inf/nan/-0.0")
         p.add_argument("--no-bench", action="store_true")
         p.add_argument("--no-shrink", action="store_true", help="report failing sequences as found")

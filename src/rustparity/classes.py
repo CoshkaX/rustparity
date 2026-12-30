@@ -129,7 +129,7 @@ def check_class(
     compare_state: bool = True,
     check_mutation: bool = True,
     shrink: bool = True,
-    max_reported: int = 5,
+    max_reported: int = 10,
     bench: bool = True,
     bench_repeat: int = 5,
     gen_config: GenConfig | None = None,
@@ -152,6 +152,7 @@ def check_class(
         share (instance attributes, ``__slots__``, ``#[pyo3(get)]`` fields).
     search_time: after the ``n`` sequences, go on trying new ones until this many seconds have
         passed since the start; those that reach new code are changed little by little.
+    max_reported: list at most this many different failures.
     Other options work as in :func:`rustparity.check`.
     """
     from .remote import is_remote

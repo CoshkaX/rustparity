@@ -418,7 +418,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install .   # builds and installs your extension
-      - uses: CoshkaX/rustparity@v0.7.2
+      - uses: CoshkaX/rustparity@v0.7.3
         with:
           args: scan reference.py my_ext --time 60 --rtol 1e-9
 ```

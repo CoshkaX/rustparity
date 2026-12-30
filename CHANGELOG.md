@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.7.3
 
 - **False PASS fixed:** a generator that yields one 0-d object array (`np.array({...}, dtype=object)`) again and again was still compared by its last state only.
 - `in_python`: a process that crashes while loading a module is replaced at once. The next call to another function in it failed.
+- `check_class` lists up to 10 different failures instead of 5 (`max_reported`), so a long `search_time` shows more of what it found.
 
 ## 0.7.2
 
