@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root { color-scheme: light dark; --bg: #fff; --side: #f6f6f4; --ink: #1d1d1b; --soft: #62625d; --line: #e2e2dd;
+  --fail: #b3261e; --pass: #1f7a3d; --skipped: #75756f; --code: #f4f4f1 }
+@media (prefers-color-scheme: dark) { :root { --bg: #171716; --side: #1f1f1e; --ink: #ecece8; --soft: #a5a59e;
+  --line: #353533; --fail: #ff8a80; --pass: #7bd495; --skipped: #a5a59e; --code: #242423 } }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 system-ui, sans-serif; display: flex; min-height: 100vh }
+a { color: inherit }
+nav { width: 290px; flex: none; background: var(--side); border-right: 1px solid var(--line); padding: 20px 12px;
+  position: sticky; top: 0; height: 100vh; overflow-y: auto }
+nav h2 { font-size: 12px; font-weight: 600; color: var(--soft); margin: 20px 8px 6px; overflow-wrap: anywhere }
+nav a { display: flex; padding: 5px 8px; border-radius: 6px; text-decoration: none; overflow-wrap: anywhere; min-width: 0 }
+nav a:hover { background: var(--line) }
+nav a.here { background: var(--line); font-weight: 600 }
+input { width: 100%; font: inherit; color: inherit; padding: 7px 10px; margin: 14px 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg) }
+button { font: inherit; font-size: 13px; color: inherit; padding: 3px 9px; margin: 0 4px 4px 0; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer }
+button.here { background: var(--ink); color: var(--bg) }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px }
+main { flex: 1; min-width: 0; max-width: 1020px; padding: 36px 40px 60px }
+h1 { font-size: 26px; line-height: 1.25; margin: 0 0 8px; overflow-wrap: anywhere }
+h3 { font-size: 16px; margin: 0 0 10px } h4 { font-size: 13px; font-weight: 600; color: var(--soft); margin: 12px 0 4px }
+i { font-style: normal; font-weight: 700; display: inline-block; width: 1.4em; flex: none }
+article { scroll-margin-top: 40px }
+.fail { color: var(--fail) } .pass { color: var(--pass) } .skipped { color: var(--skipped) }
+.group, .counts, footer { color: var(--soft); margin: 0 0 6px }
+dl { display: flex; flex-wrap: wrap; gap: 8px 36px; margin: 16px 0 24px } dt { color: var(--soft); font-size: 13px } dd { margin: 0; font-size: 20px }
+pre { background: var(--code); padding: 10px 12px; margin: 0; border-radius: 6px; font: 13px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+.failure { border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; margin: 0 0 16px }
+.note { background: var(--side); border-radius: 6px; padding: 9px 12px; margin: 0 0 12px; overflow-wrap: anywhere }
+details { margin-top: 12px } summary { cursor: pointer; color: var(--soft); margin-bottom: 6px }
+.wide { overflow-x: auto } .chart svg { max-width: 100%; height: auto }
+table { border-collapse: collapse; width: 100%; margin: 18px 0; font-variant-numeric: tabular-nums }
+th { text-align: left; font-size: 13px; color: var(--soft); font-weight: 600 } th, td { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line); vertical-align: top }
+footer { margin-top: 40px; font-size: 13px }
+[hidden] { display: none !important }
+@media (max-width: 760px) { body { display: block } nav { position: static; width: auto; height: auto; max-height: 45vh; border-right: 0; border-bottom: 1px solid var(--line) } main { padding: 24px 18px } }
+@media print { nav { display: none } main { max-width: none } [hidden] { display: revert !important } }
+</style>
+<nav>
+<a href="#overview">Overview</a>
+<input type="search" placeholder="Search by name" aria-label="Search by name">
+<div>{{BUTTONS}}</div>
+{{MENU}}
+</nav>
+<main>
+<article id="overview">
+<h1 class="{{STATE}}"><i>{{ICON}}</i>{{VERDICT}}</h1>
+<p class="counts">{{COUNTS}}</p>
+<div class="wide"><table><thead><tr><th>Name</th><th>Compared</th><th>Differ</th><th>Speedup</th></tr></thead><tbody>{{ROWS}}</tbody></table></div>
+</article>
+{{ARTICLES}}
+<footer>Made with <a href="https://github.com/CoshkaX/rustparity">rustparity</a> {{VERSION}}</footer>
+</main>
+<script>
+const all = q => [...document.querySelectorAll(q)], search = document.querySelector('input');
+let show = 'all';
+function filter() {
+  for (const e of all('[data-name]'))
+    e.hidden = (show !== 'all' && e.dataset.status !== show) || !e.dataset.name.includes(search.value.toLowerCase());
+  for (const b of all('button')) b.classList.toggle('here', b.dataset.show === show);
+}
+function open() {
+  const id = document.getElementById(location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+  for (const a of all('article')) a.hidden = a.id !== id;
+  for (const a of all('nav a')) a.classList.toggle('here', a.hash === '#' + id);
+  scrollTo(0, 0);
+}
+for (const b of all('button')) b.onclick = () => { show = b.dataset.show; filter() };
+search.oninput = filter;
+addEventListener('hashchange', open);
+filter(); open();
+</script>
+</html>

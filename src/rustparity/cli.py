@@ -23,6 +23,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
+from ._html import save_html
 from ._loading import load_callable
 from .remote import RemoteError
 from . import __version__
@@ -47,6 +48,7 @@ def _common(p: argparse.ArgumentParser, *, cases: bool = True) -> None:
     p.add_argument("--strict-types", action="store_true", help="list!=tuple, int!=float, dtypes must match")
     p.add_argument("--format", choices=["text", "markdown", "json"], default="text", help="output format")
     p.add_argument("-o", "--output", help="also write the report to this file (in --format)")
+    p.add_argument("--html", metavar="FILE", help="also write the report as an HTML page")
     p.add_argument("--version", action="version", version=f"rustparity {__version__}")
 
 
@@ -155,6 +157,7 @@ def _parser(command: str) -> argparse.ArgumentParser:
         p.add_argument("--stub", metavar="FILE.pyi", help="read signatures that inspect can't from this stub")
         p.add_argument("--format", choices=["text", "markdown", "json"], default="text", help="output format")
         p.add_argument("-o", "--output", help="also write the report to this file (in --format)")
+        p.add_argument("--html", metavar="FILE", help="also write the report as an HTML page")
         p.add_argument("--version", action="version", version=f"rustparity {__version__}")
         _python_opts(p)
     elif command == "init":
@@ -223,6 +226,12 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.output).write_text(rendered, encoding="utf-8", errors="backslashreplace")
         except OSError as exc:
             print(f"error: cannot write the report to {args.output}: {exc}", file=sys.stderr)
+            return 2
+    if args.html:
+        try:
+            save_html(args.html, report)
+        except OSError as exc:
+            print(f"error: cannot write the HTML report to {args.html}: {exc}", file=sys.stderr)
             return 2
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:  # inside GitHub Actions: add a table to the job summary page

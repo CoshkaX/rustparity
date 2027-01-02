@@ -1,5 +1,6 @@
 """rustparity: prove your Rust (PyO3) port behaves like the Python original, and measure the speedup."""
 
+from ._html import save_html
 from .api import ApiEntry, ApiReport, api_diff
 from .classes import CallSequence, Step, check_class
 from .compare import Difference, Tolerance, compare
@@ -17,6 +18,6 @@ __all__ = [
     "ProcessCrashed", "RemoteError", "Report",
     "ScalePoint", "ScalingReport", "ScanEntry", "ScanReport", "Step", "Tolerance",
     "api_diff", "assert_parity", "assert_same", "case_for_size", "cases_from_signature", "check", "check_class", "compare",
-    "in_python", "load_calls", "match_functions", "parity_test", "parity_tests", "record", "scale", "scan", "shrink_case",
+    "in_python", "load_calls", "match_functions", "parity_test", "parity_tests", "record", "save_html", "scale", "scan", "shrink_case",
 ]
 __version__ = "0.7.3"

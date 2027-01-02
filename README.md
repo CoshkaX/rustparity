@@ -397,7 +397,17 @@ rustparity reference.py:parse my_ext:parse --time 60               # search for 
 rustparity init my_package                                         # write test_parity.py for a package
 ```
 
-Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h`, `rustparity scale -h`, `rustparity class -h`, `rustparity api -h` or `rustparity init -h` to see all options. Common ones are `--time SECONDS`, `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--max-reported N`, `--no-mutation-check`, `--ref-python PYTHON`, `--format {text,markdown,json}` and `-o FILE`.
+Exit codes: `0` when everything matches, `1` when any case differs, and `2` when a module or function can't be loaded. That makes each command usable as a CI gate. Run `rustparity -h`, `rustparity scan -h`, `rustparity scale -h`, `rustparity class -h`, `rustparity api -h` or `rustparity init -h` to see all options. Common ones are `--time SECONDS`, `--rtol`, `--atol`, `--strict-types`, `--seed`, `--threads N`, `--log-dir DIR`, `--stub FILE.pyi`, `--no-group`, `--max-reported N`, `--no-mutation-check`, `--ref-python PYTHON`, `--format {text,markdown,json}`, `-o FILE` and `--html FILE`.
+
+### HTML report
+
+`--html report.html` also writes the report as one page you can open or send: what differs comes first, with a menu, search and filters. It works offline. To put several reports on one page, use Python:
+
+```python
+from rustparity import api_diff, save_html, scan
+
+save_html("report.html", scan("reference.py", "my_ext"), api_diff("reference.py", "my_ext"))
+```
 
 ## In CI: reports for pull requests
 

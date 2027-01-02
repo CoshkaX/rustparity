@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **HTML reports.** `--html report.html` with `check`, `scan`, `class`, `scale` and `api` writes one page with a menu, search and filters, failures first. It needs no network and no other files. From Python, `save_html("report.html", scan(...), scale(...))` puts any number of reports on one page.
+- `scan --format json`: the `report` of a function that failed was `null`.
+
 ## 0.7.3
 
 - **False PASS fixed:** a generator that yields one 0-d object array (`np.array({...}, dtype=object)`) again and again was still compared by its last state only.

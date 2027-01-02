@@ -149,7 +149,7 @@ class ScanReport:
             "ok": self.ok, "ref_module": self.ref_module, "impl_module": self.impl_module,
             "counts": self.counts(), "missing_in_impl": self.missing_in_impl, "extra_in_impl": self.extra_in_impl,
             "functions": [{"name": e.name, "status": e.status, "skipped": e.skipped,
-                           "report": e.report.to_dict() if e.report else None} for e in self.entries],
+                           "report": e.report.to_dict() if e.report is not None else None} for e in self.entries],
         }
 
     def to_json(self, indent: int | None = 2) -> str:
