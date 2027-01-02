@@ -71,6 +71,8 @@ def test_all_kinds_of_reports_on_one_page(files, tmp_path):
 def test_verdicts():
     assert "Everything compared matches" in render(check(len, len, inputs=[[1]]))
     assert "Nothing was compared" in render()
+    assert "Nothing was compared" in render(check(len, len, inputs=[]))  # a PASS of no cases
+    assert len(render(check(len, lambda xs: 0, inputs=[[list(range(100_000))]], shrink=False))) < 60_000
     with pytest.raises(TypeError, match="save_html takes"):
         render("text")
 

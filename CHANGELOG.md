@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - **HTML reports.** `--html report.html` with `check`, `scan`, `class`, `scale` and `api` writes one page with a menu, search and filters, failures first. It needs no network and no other files. From Python, `save_html("report.html", scan(...), scale(...))` puts any number of reports on one page.
 - `pytest --rustparity-html report.html` does the same for the parity tests of a project.

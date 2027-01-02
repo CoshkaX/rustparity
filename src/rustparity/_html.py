@@ -37,13 +37,18 @@ def _table(head: list[str], rows: list[list[str]]) -> str:
             f"{''.join(line('td', r) for r in rows)}</tbody></table></div>")
 
 
+def _pre(text: str, limit: int = 20_000) -> str:
+    more = f"\n... and {len(text) - limit:,} more characters" if len(text) > limit else ""
+    return f"<pre>{escape(text[:limit] + more)}</pre>"
+
+
 def _failure(m: Any) -> str:
     out = [f"<section class=failure><h3>{escape(_KINDS.get(m.kind, m.kind))}</h3>",
-           f"<h4>Input</h4><pre>{escape(repr(m.case))}</pre><h4>Difference</h4><pre>{escape(m.detail)}</pre>"]
+           f"<h4>Input</h4>{_pre(repr(m.case))}<h4>Difference</h4>{_pre(m.detail)}"]
     if m.similar:
         out.append(f"<p>{m.similar} more failing input{'s' * (m.similar > 1)} with the same kind of difference.</p>")
     if m.original is not None:
-        out.append(f"<details><summary>Input before shrinking</summary><pre>{escape(repr(m.original))}</pre></details>")
+        out.append(f"<details><summary>Input before shrinking</summary>{_pre(repr(m.original))}</details>")
     return "".join(out) + "</section>"
 
 
@@ -51,12 +56,14 @@ def _check(r: Any, group: str = "Comparisons", name: str | None = None) -> Itera
     facts = [("Compared", f"{r.n_cases} {r.unit}"), ("Differ", str(r.n_mismatches))]
     if r.speedup is not None:
         facts.append(("Speedup", f"{r.speedup:.2f}x"))
+    if r.warnings:
+        facts.append(("Warnings", str(len(r.warnings))))
     notes = [*r.warnings, *filter(None, (r._search_line(), r._thread_line()))]
     body = "".join(f"<p class=note>{escape(n)}</p>" for n in notes)
     body += "".join(map(_failure, [*r.mismatches, *r.thread_mismatches]))
-    if r.n_mismatches > len(r.mismatches) + sum(m.similar for m in r.mismatches):
-        body += "<p>More kinds of failures were found than are listed here; raise max_reported to see them.</p>"
-    yield Page(group, name or r.impl_name, "pass" if r.ok else "fail", facts, body)
+    if r.n_mismatches > len(r.mismatches):
+        body += f"<p>{r.n_mismatches} failing {r.unit} in total, {len(r.mismatches)} distinct shown.</p>"
+    yield Page(group, name or r.impl_name, "fail" if not r.ok else "pass" if r.n_cases else "skipped", facts, body)
 
 
 def _scan(r: Any) -> Iterator[Page]:
@@ -120,7 +127,7 @@ def render(*reports: Any, title: str = "rustparity report") -> str:
         menu.append(link)
         facts = dict(p.facts)
         rows.append(f"<tr data-status={p.status} data-name='{escape(p.name.lower())}'><td>{icon}<a href='#p{k}'>{name}</a></td>"
-                    + "".join(f"<td>{escape(facts.get(c, '–'))}</td>" for c in ("Compared", "Differ", "Speedup")) + "</tr>")
+                    + "".join(f"<td>{escape(facts.get(c, '–'))}</td>" for c in ("Compared", "Differ", "Speedup", "Warnings")) + "</tr>")
         articles.append(f"<article id=p{k}><p class=group>{escape(p.group)}</p><h1>{icon}{name}</h1><dl>"
                         + "".join(f"<div><dt>{escape(a)}</dt><dd>{escape(b)}</dd></div>" for a, b in p.facts)
                         + f"</dl>{p.body or '<p>Every result matched.</p>'}</article>")

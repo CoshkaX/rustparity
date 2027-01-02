@@ -20,4 +20,4 @@ __all__ = [
     "api_diff", "assert_parity", "assert_same", "case_for_size", "cases_from_signature", "check", "check_class", "compare",
     "in_python", "load_calls", "match_functions", "parity_test", "parity_tests", "record", "save_html", "scale", "scan", "shrink_case",
 ]
-__version__ = "0.7.3"
+__version__ = "0.8.0"

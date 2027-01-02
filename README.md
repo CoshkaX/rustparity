@@ -401,7 +401,11 @@ Exit codes: `0` when everything matches, `1` when any case differs, and `2` when
 
 ### HTML report
 
-`--html report.html` also writes the report as one page you can open or send: what differs comes first, with a menu, search and filters. It works offline. To put several reports on one page, use Python:
+`--html report.html` also writes the report as one page you can open or send: what differs comes first, with a menu, search and filters. It works offline.
+
+![HTML report: a menu with the compared functions on the left, and the input on which mean differs](https://raw.githubusercontent.com/CoshkaX/rustparity/main/docs/html-report.png)
+
+To put several reports on one page, use Python:
 
 ```python
 from rustparity import api_diff, save_html, scan
@@ -428,7 +432,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install .   # builds and installs your extension
-      - uses: CoshkaX/rustparity@v0.7.3
+      - uses: CoshkaX/rustparity@v0.8.0
         with:
           args: scan reference.py my_ext --time 60 --rtol 1e-9
 ```
