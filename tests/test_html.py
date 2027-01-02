@@ -85,3 +85,21 @@ def test_command_line(files, tmp_path, capsys):
 def test_json_of_a_scan_has_the_failures(files):
     found = {f["name"]: f["report"] for f in json.loads(scan(*files, n=20).to_json())["functions"]}
     assert found["wrong"]["failures"]  # the report was null before
+
+
+def test_pytest_option(pytester):
+    pytester.makepyfile(test_it="""
+        from rustparity import parity_test
+        def a(x: int) -> int: return x
+        def b(x: int) -> int: return x + 1
+        def c(x: str) -> str: return x
+        test_a = parity_test(a, b, n=5)
+        def test_c(parity): parity.check(c, c, n=5)
+        def test_class(parity): parity.check_class(dict, dict, init=[{}], methods=["copy"], n=2)
+    """)
+    result = pytester.runpytest("--rustparity-html", "out/r.html")
+    result.stdout.fnmatch_lines(["*wrote out/r.html*"])
+    assert "1 of 3 differs" in (pytester.path / "out" / "r.html").read_text(encoding="utf-8")
+    result = pytester.runpytest("--rustparity-html", "none.html", "-k", "nothing")
+    result.stdout.fnmatch_lines(["*no HTML report*"])
+    assert not (pytester.path / "none.html").exists()

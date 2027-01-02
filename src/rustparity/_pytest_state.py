@@ -14,3 +14,12 @@ def apply(kwargs: dict[str, Any]) -> dict[str, Any]:
         if OPTIONS[key] is not None:
             out[key] = OPTIONS[key]
     return out
+
+
+REPORTS: list[Any] | None = None  # of the tests run so far; None without --rustparity-html
+
+
+def keep(report: Any) -> Any:
+    if REPORTS is not None:
+        REPORTS.append(report)
+    return report

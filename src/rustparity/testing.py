@@ -20,7 +20,7 @@ def parity_test(ref: Callable, impl: Callable, inputs: Any = None, **kwargs: Any
     kwargs.setdefault("bench", False)
 
     def test() -> None:
-        report = check(ref, impl, inputs, **_pytest_state.apply(kwargs))
+        report = _pytest_state.keep(check(ref, impl, inputs, **_pytest_state.apply(kwargs)))
         if not report.ok:
             raise AssertionError(str(report))
 
@@ -62,7 +62,7 @@ def parity_tests(
         name, ref_fn, impl_fn = pair
         opts = _pytest_state.apply({**kwargs, **overrides.get(name, {})})
         try:
-            report = check(ref_fn, impl_fn, **opts)
+            report = _pytest_state.keep(check(ref_fn, impl_fn, **opts))
         except GenerationError as exc:
             pytest.skip(str(exc))
         if not report.ok:

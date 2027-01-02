@@ -380,7 +380,7 @@ def test_softmax(parity):
     parity.check(reference.softmax, my_ext.softmax, rtol=1e-9)
 ```
 
-Failing tests show the full report, including the shrunk input. `parity.check_class(...)` does the same for classes. Raise or lower the effort from the command line without touching code: `pytest --rustparity-n 2000 --rustparity-seed 7 --rustparity-time 30`. Plain `assert_parity(ref, impl, ...)` still works too.
+Failing tests show the full report, including the shrunk input. `parity.check_class(...)` does the same for classes. Raise or lower the effort from the command line without touching code: `pytest --rustparity-n 2000 --rustparity-seed 7 --rustparity-time 30`. `pytest --rustparity-html report.html` puts the reports of all these tests on [one page](#html-report). Plain `assert_parity(ref, impl, ...)` still works too.
 
 ## CLI
 
